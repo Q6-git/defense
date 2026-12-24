@@ -152,6 +152,9 @@ export interface Enemy {
   weighTimer: number;
   /** 치유사에게 회복을 받은 뒤 다시 받을 수 있을 때까지 남은 시간 (여러 치유사의 회복이 겹치지 않게) */
   healCd: number;
+  /** 화상을 건 가전, 마지막으로 때린 가전 (피해·처치 기록용) */
+  burnBy: Unit | null;
+  lastHit: Unit | null;
 }
 
 export type AbilityId = 'plunger' | 'overload';
@@ -285,6 +288,9 @@ export interface Unit {
   /** 약이 올라(「L을 가져가!」의 L 포즈) 공격이 느려지는 남은 시간과 느려지는 정도 */
   tauntTime: number;
   tauntSlow: number;
+  /** 이번 판에 준 피해와 처치 수 (정보 창 표시용) */
+  dealt: number;
+  kills: number;
 }
 
 export type DifficultyId = 'easy' | 'normal' | 'hard' | 'hell';

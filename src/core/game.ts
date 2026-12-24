@@ -63,6 +63,10 @@ export interface GameConfig {
   deck?: UnitId[];
   /** 가전별 숙련도 (영구 강화 레벨, 0~MASTERY.max) */
   mastery?: Partial<Record<UnitId, number>>;
+  /** 콤보: window초 안에 이어서 처치하면 쌓인다. every마리마다 보너스 (money × 단계, 단계는 maxTier까지) */
+  combo?: { window: number; every: number; money: number; maxTier: number };
+  /** 완벽 방어(한 마리도 안 흘림)를 이어 가면 웨이브마다 perStreak × 연속 횟수 (max번까지 커진다) */
+  perfect?: { perStreak: number; max: number };
   /** 무한 모드: 정해진 웨이브가 끝나도 extraWave로 계속 만든다 */
   endless?: boolean;
   /** 정해진 웨이브 이후의 웨이브를 만드는 함수 (무한 모드용) */
@@ -97,7 +101,9 @@ export type GameEvent =
   | { type: 'kill'; enemy: EnemyId; x: number; y: number; reward: number }
   | { type: 'income'; x: number; y: number; amount: number }
   /** bonus: 클리어 보너스, income: 세탁기 수입 합계 (개별 수입은 뒤따르는 income 이벤트) */
-  | { type: 'waveCleared'; wave: number; bonus: number; income: number }
+  | { type: 'waveCleared'; wave: number; bonus: number; income: number; perfect: number; perfectBonus: number }
+  /** 콤보가 보너스 단계에 닿았다 (10, 20, 30 …) */
+  | { type: 'combo'; count: number; reward: number; x: number; y: number }
   | { type: 'earlyBonus'; amount: number }
   | { type: 'gameOver' }
   | { type: 'cardOffer' }
@@ -151,6 +157,17 @@ export interface Zone {
   r: number;
   dps: number;
   time: number;
+  /** 장판을 남긴 가전 (피해 기록용) */
+  by?: Unit;
+}
+
+interface DamageOpts {
+  crit?: boolean;
+  pierce?: boolean;
+  silent?: boolean;
+  dot?: boolean;
+  /** 때린 가전 (피해·처치 기록) */
+  by?: Unit;
 }
 
 /** 시뮬레이션 1스텝의 최대 길이. 배속이 높아도 결과가 크게 달라지지 않게 쪼개서 돌린다. */
@@ -217,6 +234,16 @@ export class Game {
   /** 이번 판 처치 수 (67 이스터에그) */
   kills = 0;
   globalVuln = 1;
+  /** 지금 이어지는 콤보와 끊기기까지 남은 시간(초), 이번 판 최고 콤보 */
+  combo = 0;
+  comboTime = 0;
+  bestCombo = 0;
+  /** 연속 완벽 방어 횟수 */
+  perfectStreak = 0;
+  /** 가전 종류별로 준 피해 합계 (판 가전도 포함) */
+  damageBy: Partial<Record<UnitId, number>> = {};
+  private waveLeaked = false;
+  private waveTotal = 0;
   private breakerUsed = false;
   private modVersion = 0;
   private statCache = new WeakMap<Unit, { key: number; stats: UnitLevel; useful?: boolean }>();
@@ -514,7 +541,7 @@ export class Game {
     this.tradeInReady = false;
     this.units.push({
       uid: this.nextUid++, def, level: 0, branch: null, stars: 0, x, y, cooldown: 0, target: 'first', invested: cost, buffMul: 1, tauntTime: 0, tauntSlow: 0,
-      rampTarget: 0, rampMul: 1, dmgMul: 1,
+      rampTarget: 0, rampMul: 1, dmgMul: 1, dealt: 0, kills: 0,
     });
     return { ok: true };
   }
@@ -549,6 +576,13 @@ export class Game {
     if (this.mods.tradeIn > 0) this.tradeInReady = true;
     this.units = this.units.filter((x) => x !== u);
     return { ok: true };
+  }
+
+  /** 이번 웨이브에서 처리한 비율 (0~1). 웨이브 중이 아니면 0 */
+  get waveProgress(): number {
+    if (this.phase !== 'wave' || !this.waveTotal) return 0;
+    // 보스가 불러낸 적까지 세면 뒤로 가기도 하므로 0~1로 자른다
+    return Math.min(1, Math.max(0, 1 - (this.spawnQueue.length + this.enemies.length) / this.waveTotal));
   }
 
   get finished(): boolean {
@@ -670,6 +704,8 @@ export class Game {
       for (let i = 0; i < count; i++) this.spawnQueue.push({ t: g.delay + i * interval, id: g.enemy });
     }
     this.spawnQueue.sort((a, b) => a.t - b.t);
+    this.waveTotal = this.spawnQueue.length;
+    this.waveLeaked = false;
     return true;
   }
 
@@ -701,7 +737,7 @@ export class Game {
       uid: this.nextUid++, def, hp, maxHp: hp, dist, lane, left: path.length - dist, x: p.x, y: p.y,
       slowMul: 1, slowTime: 0, stunTime: 0, frozenVuln: 1, hackMul: 1, knockImmune: 0, knocks: 0, freezeImmune: 0, summonTimer: def.summon?.interval ?? 0,
       shield: def.shield ?? 0, hidden: false, phaseTimer: def.phase?.every ?? 0, healTimer: def.heal?.interval ?? 0, healCd: 0, tauntTimer: def.taunt?.every ?? 0, weighMode: 0, weighTimer: def.weigh ? def.weigh.every * 0.5 : 0,
-      burnDps: 0, burnTime: 0, shred: 0,
+      burnDps: 0, burnTime: 0, shred: 0, burnBy: null, lastHit: null,
     };
     this.enemies.push(e);
     return e;
@@ -716,6 +752,10 @@ export class Game {
         this.timer = 0;
         this.startWave();
       }
+    }
+    if (this.comboTime > 0) {
+      this.comboTime -= dt;
+      if (this.comboTime <= 0) this.combo = 0;
     }
     if (this.phase === 'wave') {
       this.waveTime += dt;
@@ -734,7 +774,11 @@ export class Game {
     this.activeMod = null;
     this.modVersion++;
     const bonus = this.clearBonus(this.wave);
-    this.money += bonus;
+    // 완벽 방어: 한 마리도 안 흘렸으면 연속 횟수만큼 보너스
+    this.perfectStreak = this.waveLeaked ? 0 : this.perfectStreak + 1;
+    const pf = this.cfg.perfect;
+    const perfectBonus = pf ? pf.perStreak * Math.min(pf.max, this.perfectStreak) : 0;
+    this.money += bonus + perfectBonus;
     const incomes: GameEvent[] = [];
     let total = 0;
     for (const u of this.units) {
@@ -744,7 +788,7 @@ export class Game {
       total += income;
       incomes.push({ type: 'income', x: u.x, y: u.y, amount: income });
     }
-    this.events.push({ type: 'waveCleared', wave: this.wave, bonus, income: total }, ...incomes);
+    this.events.push({ type: 'waveCleared', wave: this.wave, bonus, income: total, perfect: this.perfectStreak, perfectBonus }, ...incomes);
     if (!this.waveDef(this.wave + 1)) {
       this.phase = 'won';
       this.events.push({ type: 'victory' });
@@ -828,8 +872,9 @@ export class Game {
 
   private burnZones(dt: number): void {
     if (!this.zones.length) return;
-    const opts = { silent: true, dot: true };
+    const opts: DamageOpts = { silent: true, dot: true };
     for (const z of this.zones) {
+      opts.by = z.by;
       z.time -= dt;
       // 장판 수 × 적 수만큼 돌아서 후반에 무겁다: 제곱 거리로 비교하고 옵션 객체를 재사용한다
       const amount = z.dps * dt;
@@ -910,7 +955,7 @@ export class Game {
             e.frozenVuln = lv.frozenVuln ?? 1;
             e.freezeImmune = t + FREEZE_IMMUNE;
           }
-          this.damage(e, lv.damage);
+          this.damage(e, lv.damage, { by: u });
         }
       } else {
         const t = pickTarget(targets, u.target, u);
@@ -927,16 +972,16 @@ export class Game {
           }
           dmg *= u.rampMul;
         }
-        const opts = { crit, pierce: lv.pierceArmor };
+        const opts: DamageOpts = { crit, pierce: lv.pierceArmor, by: u };
         if (u.def.kind === 'splash' && lv.splash) {
           const r = lv.splash;
           this.events.push({ type: 'blast', x: t.x, y: t.y, r, color: u.def.color });
           for (const e of this.enemies) {
             if (e.hp <= 0 || dist(e, t) > r + e.def.radius) continue;
             this.damage(e, dmg, opts);
-            if (crit) this.ignite(e, dmg);
+            if (crit) this.ignite(e, dmg, u);
           }
-          if (lv.burn) this.zones.push({ x: t.x, y: t.y, r: r * 0.8, dps: lv.burn.dps, time: lv.burn.duration });
+          if (lv.burn) this.zones.push({ x: t.x, y: t.y, r: r * 0.8, dps: lv.burn.dps, time: lv.burn.duration, by: u });
         } else {
           // 맞힌 적 모두에게 방어력 깎기와 화상이 들어간다
           const hits: Enemy[] = [];
@@ -954,9 +999,11 @@ export class Game {
           }
           for (const e of hits) {
             this.damage(e, dmg, opts, lv.shred);
-            if (crit) this.ignite(e, dmg);
+            if (crit) this.ignite(e, dmg, u);
             if (lv.dot && e.hp > 0 && e.shield <= 0) {
-              e.burnDps = Math.max(e.burnDps, lv.dot.dps * this.mods.damage[u.def.id] * this.mods.allDamage * u.dmgMul);
+              const dps = lv.dot.dps * this.mods.damage[u.def.id] * this.mods.allDamage * u.dmgMul;
+              if (dps > e.burnDps) e.burnBy = u;
+              e.burnDps = Math.max(e.burnDps, dps);
               e.burnTime = lv.dot.duration;
             }
           }
@@ -1001,13 +1048,14 @@ export class Game {
   }
 
   /** 발화 카드: 크리티컬로 맞은 적에게 화상을 붙인다 (더 센 화상이 있으면 그대로 둔다) */
-  private ignite(e: Enemy, hit: number): void {
+  private ignite(e: Enemy, hit: number, by: Unit): void {
     if (this.mods.critBurn <= 0 || e.hp <= 0 || e.shield > 0) return;
+    if (hit * this.mods.critBurn > e.burnDps) e.burnBy = by;
     e.burnDps = Math.max(e.burnDps, hit * this.mods.critBurn);
     e.burnTime = Math.max(e.burnTime, CRIT_BURN_TIME);
   }
 
-  private damage(e: Enemy, amount: number, opts: { crit?: boolean; pierce?: boolean; silent?: boolean; dot?: boolean } = {}, shred = 0): void {
+  private damage(e: Enemy, amount: number, opts: DamageOpts = {}, shred = 0): void {
     if (e.hp <= 0 || amount <= 0) return;
     if (e.shield > 0) {
       // 방패는 한 번 맞을 때마다 한 겹씩만 벗겨진다. 지속 피해(불 장판)는 막기만 하고 벗기지 못한다
@@ -1028,6 +1076,13 @@ export class Game {
     // 다리미: 맞힌 뒤 방어력을 깎는다 (다음 공격부터 적용)
     if (shred) e.shred = Math.min(MAX_SHRED, e.shred + shred);
     const dealt = Math.max(amp * 0.25, amp - armor);
+    // 피해 기록: 남은 체력을 넘는 몫은 세지 않는다
+    if (opts.by) {
+      const real = Math.min(dealt, e.hp);
+      opts.by.dealt += real;
+      this.damageBy[opts.by.def.id] = (this.damageBy[opts.by.def.id] ?? 0) + real;
+    }
+    e.lastHit = opts.by ?? null;
     e.hp -= dealt;
     // 마무리 일격 카드: 체력이 얼마 안 남은 적(보스 제외)은 바로 처치
     if (this.mods.execute > 0 && !e.def.boss && e.hp > 0 && e.hp <= e.maxHp * this.mods.execute) e.hp = 0;
@@ -1042,6 +1097,19 @@ export class Game {
       if (b && dist(u, e) <= b.radius) mul = Math.max(mul, b.mul);
     }
     return mul;
+  }
+
+  /** 이어서 처치하면 콤보가 쌓이고, 정해진 수마다 보너스를 준다 */
+  private addCombo(e: Enemy): void {
+    const c = this.cfg.combo;
+    if (!c) return;
+    this.combo++;
+    this.comboTime = c.window;
+    this.bestCombo = Math.max(this.bestCombo, this.combo);
+    if (this.combo % c.every !== 0) return;
+    const reward = c.money * Math.min(c.maxTier, this.combo / c.every);
+    this.money += reward;
+    this.events.push({ type: 'combo', count: this.combo, reward, x: e.x, y: e.y });
   }
 
   private removeDead(): void {
@@ -1060,6 +1128,8 @@ export class Game {
         this.events.push({ type: 'kill', enemy: e.def.id, x: e.x, y: e.y, reward });
         // 67 이스터에그: 이번 판 처치 수가 67, 167, 267 … 이면 💰67
         this.kills++;
+        if (e.lastHit) e.lastHit.kills++;
+        this.addCombo(e);
         if (this.kills % 100 === 67) {
           this.money += 67;
           this.events.push({ type: 'sixtySeven', x: e.x, y: e.y, kills: this.kills });
@@ -1086,7 +1156,7 @@ export class Game {
       if (e.burnTime > 0) {
         e.burnTime -= dt;
         // 화상은 방어력을 무시한다 (틱마다 방어력에 깎이면 피해가 거의 안 들어간다)
-        this.damage(e, e.burnDps * dt, { silent: true, dot: true, pierce: true });
+        this.damage(e, e.burnDps * dt, { silent: true, dot: true, pierce: true, by: e.burnBy ?? undefined });
         if (e.burnTime <= 0) e.burnDps = 0;
         if (e.hp <= 0) burned = true;
       }
@@ -1118,6 +1188,7 @@ export class Game {
         // 기지에 도착한 적은 남은 체력만큼 피해를 준다.
         const damage = Math.ceil(e.hp);
         this.hp = Math.max(0, this.hp - damage);
+        this.waveLeaked = true;
         this.events.push({ type: 'leak', x: e.x, y: e.y, damage });
         continue;
       }

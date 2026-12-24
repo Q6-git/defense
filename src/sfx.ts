@@ -36,6 +36,30 @@ interface Sound {
   gap: number;
   tones?: Tone[];
   bursts?: Burst[];
+  /** 낼 때마다 음높이를 이만큼 무작위로 흔든다 (0.05 = ±5%). 연속으로 나는 소리가 기계처럼 들리지 않게 */
+  vary?: number;
+  /** 이 소리가 나는 동안 배경음을 잠깐 줄인다(초) */
+  duck?: number;
+}
+
+/** 소리를 낼 때마다 바꿀 수 있는 것 */
+export interface PlayOpts {
+  /** 좌우 위치: -1(왼쪽) ~ 1(오른쪽) */
+  pan?: number;
+  /** 음높이 배율 */
+  pitch?: number;
+  /** 크기 배율 */
+  vol?: number;
+}
+
+/** 배경음 분위기 */
+export interface Mood {
+  /** 드럼과 가락을 빼고 잔잔하게 (웨이브 사이 대기 중) */
+  calm?: boolean;
+  /** 0 보통, 1 이상이면 화음 가락과 잔박자가 더해진다 */
+  heat?: number;
+  /** 조옮김(반음) */
+  key?: number;
 }
 
 /** 음 이름 대신 쓰는 주파수 */
@@ -47,24 +71,63 @@ const tune = (wave: Wave, notes: number[], each: number, vol: number, hold = 1.1
 
 const SOUNDS = {
   // ── 가전 공격
-  shoot: { gap: 0.06, tones: [{ wave: 'triangle', from: 540, to: 190, dur: 0.07, vol: 0.09 }], bursts: [{ dur: 0.03, vol: 0.05, filter: 'bandpass', freq: 2200, q: 1 }] },
-  vacuum: { gap: 0.09, tones: [{ wave: 'sawtooth', from: 190, to: 140, dur: 0.06, vol: 0.09, lowpass: 900 }], bursts: [{ dur: 0.06, vol: 0.06, filter: 'bandpass', freq: 1300, q: 2 }] },
+  shoot: { vary: 0.07, gap: 0.06, tones: [{ wave: 'triangle', from: 540, to: 190, dur: 0.07, vol: 0.09 }], bursts: [{ dur: 0.03, vol: 0.05, filter: 'bandpass', freq: 2200, q: 1 }] },
+  vacuum: { vary: 0.08, gap: 0.09, tones: [{ wave: 'sawtooth', from: 190, to: 140, dur: 0.06, vol: 0.09, lowpass: 900 }], bursts: [{ dur: 0.06, vol: 0.06, filter: 'bandpass', freq: 1300, q: 2 }] },
   snipe: {
-    gap: 0.1,
+    vary: 0.04, gap: 0.1,
     tones: [{ wave: 'square', from: 1900, to: 160, dur: 0.16, vol: 0.06, lowpass: 3500 }, { wave: 'sine', from: 95, to: 40, dur: 0.18, vol: 0.16 }],
     bursts: [{ dur: 0.12, vol: 0.07, filter: 'highpass', freq: 2500 }],
   },
-  beam: { gap: 0.15, tones: [{ wave: 'sawtooth', from: 96, to: 112, dur: 0.16, vol: 0.08, lowpass: 700 }, { wave: 'sine', from: 384, to: 448, dur: 0.16, vol: 0.035 }] },
-  hit: { gap: 0.05, tones: [{ wave: 'triangle', from: 340, to: 130, dur: 0.05, vol: 0.1 }], bursts: [{ dur: 0.03, vol: 0.06, filter: 'bandpass', freq: 900, q: 1 }] },
+  beam: { vary: 0.05, gap: 0.15, tones: [{ wave: 'sawtooth', from: 96, to: 112, dur: 0.16, vol: 0.08, lowpass: 700 }, { wave: 'sine', from: 384, to: 448, dur: 0.16, vol: 0.035 }] },
+  hit: { vary: 0.1, gap: 0.05, tones: [{ wave: 'triangle', from: 340, to: 130, dur: 0.05, vol: 0.1 }], bursts: [{ dur: 0.03, vol: 0.06, filter: 'bandpass', freq: 900, q: 1 }] },
   crit: {
-    gap: 0.08,
+    vary: 0.05, gap: 0.08,
     tones: [{ wave: 'square', from: 880, to: 1320, dur: 0.07, vol: 0.05, lowpass: 4000 }, { wave: 'triangle', from: 1760, to: 1760, dur: 0.12, vol: 0.05, delay: 0.03 }],
     bursts: [{ dur: 0.04, vol: 0.04, filter: 'highpass', freq: 4000 }],
   },
-  blast: { gap: 0.1, tones: [{ wave: 'sine', from: 150, to: 35, dur: 0.3, vol: 0.22 }], bursts: [{ dur: 0.3, vol: 0.14, filter: 'lowpass', freq: 900, freqTo: 150 }] },
-  pulse: { gap: 0.15, tones: [{ wave: 'sine', from: 400, to: 620, dur: 0.14, vol: 0.06 }], bursts: [{ dur: 0.18, vol: 0.08, filter: 'bandpass', freq: 400, freqTo: 1100, q: 1.5 }] },
+  blast: { vary: 0.08, gap: 0.1, tones: [{ wave: 'sine', from: 150, to: 35, dur: 0.3, vol: 0.22 }], bursts: [{ dur: 0.3, vol: 0.14, filter: 'lowpass', freq: 900, freqTo: 150 }] },
+  pulse: { vary: 0.06, gap: 0.15, tones: [{ wave: 'sine', from: 400, to: 620, dur: 0.14, vol: 0.06 }], bursts: [{ dur: 0.18, vol: 0.08, filter: 'bandpass', freq: 400, freqTo: 1100, q: 1.5 }] },
+  /** 토스터: 스프링이 튕기며 식빵이 튀어나간다 */
+  toast: {
+    vary: 0.07, gap: 0.06,
+    tones: [{ wave: 'triangle', from: 300, to: 820, dur: 0.05, vol: 0.08 }, { wave: 'sine', from: 1250, to: 1700, dur: 0.06, vol: 0.025, delay: 0.02 }],
+    bursts: [{ dur: 0.025, vol: 0.06, filter: 'bandpass', freq: 2600, q: 1.5 }],
+  },
+  /** 가스레인지: 불길이 훅 */
+  flame: { vary: 0.08, gap: 0.12, tones: [{ wave: 'sine', from: 130, to: 70, dur: 0.16, vol: 0.09 }], bursts: [{ dur: 0.2, vol: 0.1, filter: 'bandpass', freq: 500, freqTo: 1500, q: 0.7 }] },
+  /** 멀티탭·모기채: 지지직 */
+  zap: {
+    vary: 0.12, gap: 0.1,
+    tones: [{ wave: 'sawtooth', from: 1500, to: 240, dur: 0.09, vol: 0.045, lowpass: 5000 }, { wave: 'square', from: 120, to: 95, dur: 0.12, vol: 0.05, lowpass: 1600 }],
+    bursts: [{ dur: 0.09, vol: 0.06, filter: 'highpass', freq: 3200 }, { dur: 0.04, vol: 0.05, filter: 'highpass', freq: 5000, delay: 0.07 }],
+  },
+  /** 다리미: 쿵 누르고 치익 */
+  iron: { vary: 0.05, gap: 0.12, tones: [{ wave: 'sine', from: 170, to: 55, dur: 0.16, vol: 0.18 }, { wave: 'triangle', from: 880, to: 700, dur: 0.05, vol: 0.05 }], bursts: [{ dur: 0.26, vol: 0.055, filter: 'highpass', freq: 3800, freqTo: 7000, delay: 0.05 }] },
+  /** 식기세척기: 촤아 */
+  jet: { vary: 0.06, gap: 0.14, tones: [{ wave: 'sine', from: 520, to: 880, dur: 0.12, vol: 0.035 }], bursts: [{ dur: 0.24, vol: 0.1, filter: 'bandpass', freq: 1400, freqTo: 3200, q: 0.8 }] },
+  /** 냉풍: 얼음이 맺히는 맑은 소리 */
+  frost: { vary: 0.05, gap: 0.2, tones: [{ wave: 'sine', from: 2093, to: 2093, dur: 0.18, vol: 0.03 }, { wave: 'sine', from: 2637, to: 2637, dur: 0.22, vol: 0.025, delay: 0.05 }, { wave: 'sine', from: 3136, to: 3136, dur: 0.26, vol: 0.02, delay: 0.1 }], bursts: [{ dur: 0.2, vol: 0.05, filter: 'highpass', freq: 2500 }] },
+  /** 방패를 때리는 쨍 */
+  clang: { vary: 0.06, gap: 0.06, tones: [{ wave: 'triangle', from: 1240, to: 1180, dur: 0.12, vol: 0.05 }, { wave: 'sine', from: 1870, to: 1820, dur: 0.16, vol: 0.03 }], bursts: [{ dur: 0.02, vol: 0.05, filter: 'highpass', freq: 3000 }] },
+  /** 방패가 깨진다 */
+  shatter: { vary: 0.05, gap: 0.1, tones: [{ wave: 'triangle', from: 1500, to: 500, dur: 0.16, vol: 0.06 }], bursts: [{ dur: 0.22, vol: 0.09, filter: 'highpass', freq: 2200, freqTo: 6000 }] },
+  heal: { vary: 0.03, gap: 0.4, tones: tune('sine', [N.E5, N.G5, N.B5], 0.07, 0.04, 2) },
   // ── 처치와 돈
-  pop: { gap: 0.04, tones: [{ wave: 'sine', from: 480, to: 960, dur: 0.06, vol: 0.08 }, { wave: 'triangle', from: 1440, to: 1440, dur: 0.05, vol: 0.03, delay: 0.03 }] },
+  /** 큰 적: 묵직하게 철퍽 */
+  splat: { vary: 0.1, gap: 0.08, tones: [{ wave: 'sine', from: 260, to: 60, dur: 0.16, vol: 0.16 }, { wave: 'triangle', from: 620, to: 1180, dur: 0.08, vol: 0.05, delay: 0.04 }], bursts: [{ dur: 0.14, vol: 0.09, filter: 'lowpass', freq: 1400, freqTo: 300 }] },
+  /** 보스가 쓰러진다 */
+  bossDown: {
+    duck: 1.6, gap: 1,
+    tones: [{ wave: 'sine', from: 180, to: 26, dur: 1.1, vol: 0.34 }, { wave: 'sawtooth', from: 330, to: 45, dur: 0.8, vol: 0.09, lowpass: 1100 }, ...tune('triangle', [N.C5, N.E5, N.G5, N.C6, N.E6], 0.09, 0.09, 2.4).map((t) => ({ ...t, delay: t.delay! + 0.55 }))],
+    bursts: [{ dur: 0.9, vol: 0.2, filter: 'lowpass', freq: 1600, freqTo: 90 }, { dur: 0.5, vol: 0.05, filter: 'highpass', freq: 5000, delay: 0.55 }],
+  },
+  /** 콤보 단계: 단계가 오를수록 pitch를 올려 낸다 */
+  combo: { gap: 0.15, tones: [...tune('triangle', [N.G5, N.C6], 0.06, 0.09, 2), ...tune('sine', [N.G5 * 2, N.C6 * 2], 0.06, 0.03, 2.4)] },
+  /** 완벽 방어 */
+  perfect: { gap: 0.5, tones: [...tune('triangle', [N.G5, N.B5, N.D5 * 2, N.G5 * 2], 0.075, 0.08, 2.6), ...tune('sine', [N.G5 * 2, N.B5 * 2, N.G5 * 4], 0.1, 0.02, 3)], bursts: [{ dur: 0.4, vol: 0.02, filter: 'highpass', freq: 7000, delay: 0.2 }] },
+  /** ★ 하나가 박힌다 */
+  star: { gap: 0.1, tones: [{ wave: 'triangle', from: N.C6, to: N.C6, dur: 0.35, vol: 0.12 }, { wave: 'sine', from: N.C6 * 2, to: N.C6 * 2, dur: 0.4, vol: 0.05 }, { wave: 'sine', from: 160, to: 70, dur: 0.12, vol: 0.16 }], bursts: [{ dur: 0.2, vol: 0.04, filter: 'highpass', freq: 5000 }] },
+  pop: { vary: 0.12, gap: 0.04, tones: [{ wave: 'sine', from: 480, to: 960, dur: 0.06, vol: 0.08 }, { wave: 'triangle', from: 1440, to: 1440, dur: 0.05, vol: 0.03, delay: 0.03 }] },
   coin: {
     gap: 0.08,
     tones: [
@@ -74,20 +137,31 @@ const SOUNDS = {
     ],
   },
   // ── 조작
+  click: { gap: 0.03, tones: [{ wave: 'sine', from: 620, to: 880, dur: 0.045, vol: 0.055 }], bursts: [{ dur: 0.012, vol: 0.03, filter: 'highpass', freq: 3000 }] },
+  /** 카드가 한 장 놓인다 */
+  card: { vary: 0.03, gap: 0.05, tones: [{ wave: 'triangle', from: 420, to: 640, dur: 0.07, vol: 0.06 }], bursts: [{ dur: 0.07, vol: 0.06, filter: 'bandpass', freq: 1800, freqTo: 4200, q: 0.8 }] },
+  /** 갈림길을 골랐다 */
+  evolve: {
+    duck: 0.6, gap: 0.2,
+    tones: [{ wave: 'sawtooth', from: 130, to: 520, dur: 0.35, vol: 0.05, lowpass: 1800 }, ...tune('triangle', [N.C5, N.G5, N.C6, N.E6, N.G6], 0.07, 0.09, 2.6).map((t) => ({ ...t, delay: t.delay! + 0.18 })), { wave: 'sine', from: 131, to: 131, dur: 0.7, vol: 0.12, delay: 0.2 }],
+    bursts: [{ dur: 0.35, vol: 0.05, filter: 'bandpass', freq: 600, freqTo: 5000, q: 1 }],
+  },
   place: { gap: 0.05, tones: [{ wave: 'triangle', from: 220, to: 520, dur: 0.1, vol: 0.11 }, { wave: 'sine', from: 110, to: 70, dur: 0.09, vol: 0.14 }], bursts: [{ dur: 0.05, vol: 0.05, filter: 'lowpass', freq: 800 }] },
   upgrade: { gap: 0.05, tones: [...tune('triangle', [N.C5, N.E5, N.G5, N.C6], 0.07, 0.09, 1.6), ...tune('sine', [N.C6, N.E6, N.G6, N.C6 * 2], 0.07, 0.025, 1.6)] },
   sell: { gap: 0.05, tones: [{ wave: 'triangle', from: 520, to: 220, dur: 0.13, vol: 0.09 }, { wave: 'square', from: N.B5, to: N.B5, dur: 0.1, vol: 0.025, delay: 0.1, lowpass: 5000 }] },
   error: { gap: 0.15, tones: [{ wave: 'square', from: 150, to: 120, dur: 0.08, vol: 0.06, lowpass: 700 }, { wave: 'square', from: 130, to: 100, dur: 0.12, vol: 0.06, delay: 0.1, lowpass: 700 }] },
   // ── 판 흐름
   leak: { gap: 0.1, tones: [{ wave: 'sawtooth', from: 220, to: 55, dur: 0.4, vol: 0.13, lowpass: 1000 }], bursts: [{ dur: 0.3, vol: 0.08, filter: 'lowpass', freq: 500 }] },
+  /** 기지가 위험할 때: 심장 박동 */
+  heartbeat: { gap: 0.5, tones: [{ wave: 'sine', from: 78, to: 44, dur: 0.14, vol: 0.3 }, { wave: 'sine', from: 70, to: 40, dur: 0.16, vol: 0.22, delay: 0.19 }] },
   wave: { gap: 0.3, tones: tune('square', [N.G4, N.C5, N.E5], 0.09, 0.06, 1.8, 2400) },
   boss: {
-    gap: 0.5,
+    duck: 1.2, gap: 0.5,
     tones: [{ wave: 'sawtooth', from: 110, to: 55, dur: 0.9, vol: 0.15, lowpass: 900 }, { wave: 'sawtooth', from: 116, to: 58, dur: 0.9, vol: 0.1, lowpass: 900 }, { wave: 'sine', from: 55, to: 30, dur: 1.0, vol: 0.2 }],
     bursts: [{ dur: 0.8, vol: 0.08, filter: 'lowpass', freq: 400 }],
   },
   plunger: {
-    gap: 0.1,
+    duck: 0.4, gap: 0.1,
     tones: [{ wave: 'sine', from: 130, to: 28, dur: 0.4, vol: 0.3 }, { wave: 'triangle', from: 300, to: 620, dur: 0.12, vol: 0.08, delay: 0.1 }],
     bursts: [{ dur: 0.25, vol: 0.16, filter: 'lowpass', freq: 700, freqTo: 120 }],
   },
@@ -97,8 +171,8 @@ const SOUNDS = {
     bursts: [{ dur: 0.5, vol: 0.05, filter: 'highpass', freq: 800, freqTo: 6000 }],
   },
   clear: { gap: 0.3, tones: [...tune('triangle', [N.E5, N.A5, N.E6], 0.09, 0.09, 2.2), { wave: 'sine', from: N.A5 * 2, to: N.A5 * 2, dur: 0.3, vol: 0.02, delay: 0.18 }] },
-  win: { gap: 1, tones: [...tune('triangle', [N.C5, N.E5, N.G5, N.C6], 0.15, 0.11, 1.9), ...tune('triangle', [N.E5, N.G5, N.C6, N.E6], 0.15, 0.06, 1.9), { wave: 'sine', from: 131, to: 131, dur: 0.9, vol: 0.12 }] },
-  lose: { gap: 1, tones: [...tune('triangle', [392, 330, 262, 196], 0.2, 0.11, 1.6), { wave: 'sine', from: 98, to: 49, dur: 1.0, vol: 0.14, delay: 0.6 }] },
+  win: { duck: 2, gap: 1, tones: [...tune('triangle', [N.C5, N.E5, N.G5, N.C6], 0.15, 0.11, 1.9), ...tune('triangle', [N.E5, N.G5, N.C6, N.E6], 0.15, 0.06, 1.9), { wave: 'sine', from: 131, to: 131, dur: 0.9, vol: 0.12 }] },
+  lose: { duck: 2, gap: 1, tones: [...tune('triangle', [392, 330, 262, 196], 0.2, 0.11, 1.6), { wave: 'sine', from: 98, to: 49, dur: 1.0, vol: 0.14, delay: 0.6 }] },
   // ── 가전 강화
   /** 두드리는 중: 점점 올라가는 떨림 */
   enhanceTry: {
@@ -108,7 +182,7 @@ const SOUNDS = {
   },
   enhanceOk: { gap: 0.2, tones: [...tune('triangle', [N.C5, N.E5, N.G5, N.C6, N.E6], 0.07, 0.11, 2.4), ...tune('sine', [N.C6, N.E6, N.G6, N.C6 * 2, N.E6 * 2], 0.07, 0.035, 2.4)] },
   enhanceGreat: {
-    gap: 0.2,
+    duck: 1, gap: 0.2,
     tones: [
       ...tune('triangle', [N.C5, N.E5, N.G5, N.C6, N.E6, N.G6, N.C6 * 2], 0.08, 0.12, 2.6),
       ...tune('square', [N.C5, N.E5, N.G5, N.C6, N.E6, N.G6, N.C6 * 2], 0.08, 0.03, 2.6, 4000),
@@ -123,10 +197,10 @@ const SOUNDS = {
   },
   // ── 밈
   /** 「L을 가져가!」의 L 포즈: 놀리는 가락 (솔-미-라-솔-미) */
-  taunt: { gap: 0.6, tones: [...tune('square', [N.C5, N.A4, N.D5, N.C5, N.A4], 0.1, 0.06, 0.9, 3000), ...tune('triangle', [N.C6, N.A5, N.D5 * 2, N.C6, N.A5], 0.1, 0.03, 0.9)] },
+  taunt: { duck: 0.8, gap: 0.6, tones: [...tune('square', [N.C5, N.A4, N.D5, N.C5, N.A4], 0.1, 0.06, 0.9, 3000), ...tune('triangle', [N.C6, N.A5, N.D5 * 2, N.C6, N.A5], 0.1, 0.03, 0.9)] },
   /** 67: 낮은 음(6)과 높은 음(7)이 번갈아, 화면의 숫자가 오르내리는 박자(0.23초)에 맞춘다. 끝은 둘이 함께 */
   sixseven: {
-    gap: 1,
+    duck: 1.4, gap: 1,
     tones: [
       ...tune('triangle', [N.A4, N.D5, N.A4, N.D5], 0.23, 0.11, 0.8),
       ...tune('square', [N.A4, N.D5, N.A4, N.D5], 0.23, 0.03, 0.8, 2500),
@@ -157,13 +231,15 @@ class Sfx {
   private master: GainNode | null = null;
   private bus: Record<Channel, GainNode> | null = null;
   private white: AudioBuffer | null = null;
+  /** 배경음 눌러 주기 (큰 소리가 날 때) */
+  private duckGain: GainNode | null = null;
   private last = new Map<SoundId, number>();
   muted = readFlag(MUTE_KEY);
   private volumes: Record<Channel, number> = { sfx: readVolume('sfx'), bgm: readVolume('bgm') };
 
   // 배경음 상태
   private want: TrackId | null = null;
-  private calm = false;
+  private mood: Mood = {};
   private playing: { id: TrackId; track: Track; out: GainNode; step: number; time: number } | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -182,7 +258,17 @@ class Sfx {
         this.master.connect(limiter);
         this.bus = { sfx: ctx.createGain(), bgm: ctx.createGain() };
         this.bus.sfx.connect(this.master);
-        this.bus.bgm.connect(this.master);
+        this.duckGain = ctx.createGain();
+        this.bus.bgm.connect(this.duckGain).connect(this.master);
+        // 잔향: 작은 방 울림을 효과음·배경음에 조금씩 섞는다
+        const room = ctx.createConvolver();
+        room.buffer = impulse(ctx, 1.1);
+        room.connect(this.master);
+        for (const [from, amount] of [[this.bus.sfx, 0.16], [this.duckGain, 0.22]] as const) {
+          const send = ctx.createGain();
+          send.gain.value = amount;
+          from.connect(send).connect(room);
+        }
         this.white = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
         const data = this.white.getChannelData(0);
         for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
@@ -225,15 +311,36 @@ class Sfx {
     this.bus.bgm.gain.setTargetAtTime(this.volumes.bgm * BGM_LEVEL, now, 0.02);
   }
 
-  play(id: SoundId): void {
+  play(id: SoundId, opts: PlayOpts = {}): void {
     const ctx = this.ctx;
     if (this.muted || !ctx || !this.bus || ctx.state !== 'running' || this.volumes.sfx <= 0) return;
     const now = ctx.currentTime;
     const s: Sound = SOUNDS[id];
     if (now - (this.last.get(id) ?? -1) < s.gap) return;
     this.last.set(id, now);
-    for (const t of s.tones ?? []) this.tone(t, now + (t.delay ?? 0), this.bus.sfx);
-    for (const b of s.bursts ?? []) this.burst(b, now + (b.delay ?? 0), this.bus.sfx);
+    const vary = s.vary ? 1 + (Math.random() * 2 - 1) * s.vary : 1;
+    const pitch = (opts.pitch ?? 1) * vary;
+    // 위치나 크기를 바꿀 때만 노드를 더 단다
+    let out: AudioNode = this.bus.sfx;
+    if (opts.pan || opts.vol !== undefined) {
+      const g = ctx.createGain();
+      g.gain.value = opts.vol ?? 1;
+      if (opts.pan && ctx.createStereoPanner) {
+        const p = ctx.createStereoPanner();
+        // 끝까지 몰면 한쪽 귀로만 들려 어색하다
+        p.pan.value = Math.max(-1, Math.min(1, opts.pan)) * 0.6;
+        g.connect(p).connect(out);
+      } else g.connect(out);
+      out = g;
+    }
+    for (const t of s.tones ?? []) this.tone(pitch === 1 ? t : { ...t, from: t.from * pitch, to: t.to * pitch }, now + (t.delay ?? 0), out);
+    for (const b of s.bursts ?? []) this.burst(b, now + (b.delay ?? 0), out);
+    if (s.duck && this.duckGain) {
+      const g = this.duckGain.gain;
+      g.cancelScheduledValues(now);
+      g.setTargetAtTime(0.35, now, 0.03);
+      g.setTargetAtTime(1, now + s.duck, 0.25);
+    }
   }
 
   private tone(t: Tone, start: number, out: AudioNode): void {
@@ -282,13 +389,10 @@ class Sfx {
 
   // ───────────────────────── 배경음
 
-  /**
-   * 틀 곡을 정한다 (null이면 끈다). 같은 곡이면 이어서 연주한다.
-   * calm: 드럼과 가락을 빼고 잔잔하게 (웨이브 사이 대기 중)
-   */
-  music(id: TrackId | null, calm = false): void {
+  /** 틀 곡을 정한다 (null이면 끈다). 같은 곡이면 이어서 연주하고 분위기(mood)만 바뀐다 */
+  music(id: TrackId | null, mood: Mood = {}): void {
     this.want = id;
-    this.calm = calm;
+    this.mood = mood;
   }
 
   /** 지금 연주 중인 곡 (테스트·디버그용) */
@@ -329,27 +433,49 @@ class Sfx {
 
   private scheduleStep(tr: Track, step: number, at: number, dt: number, out: AudioNode): void {
     const at16 = (list: Note[]) => list.filter((n) => n.step === step);
+    const { calm = false, heat = 0, key = 0 } = this.mood;
+    const hz = (midi: number) => freqOf(midi + key);
     for (const n of at16(tr.bass)) {
-      const f = freqOf(n.midi);
-      this.tone({ wave: 'triangle', from: f, to: f, dur: n.len * dt * 0.95, vol: this.calm ? 0.14 : 0.2, lowpass: 900 }, at, out);
+      const f = hz(n.midi);
+      this.tone({ wave: 'triangle', from: f, to: f, dur: n.len * dt * 0.95, vol: calm ? 0.14 : 0.2, lowpass: 900 }, at, out);
+      // 한 옥타브 위를 살짝 얹어 작은 스피커(휴대폰)에서도 베이스가 들리게
+      if (!calm) this.tone({ wave: 'square', from: f * 2, to: f * 2, dur: n.len * dt * 0.7, vol: 0.022, lowpass: 700 }, at, out);
+    }
+    for (const n of at16(tr.pad)) {
+      const f = hz(n.midi);
+      // 살짝 어긋난 두 음을 겹쳐 두툼하게
+      for (const d of [0.997, 1.003]) this.tone({ wave: 'sawtooth', from: f * d, to: f * d, dur: n.len * dt, vol: calm ? 0.016 : 0.011, attack: 0.25, lowpass: 850 }, at, out);
     }
     for (const n of at16(tr.arp)) {
-      const f = freqOf(n.midi);
-      this.tone({ wave: 'sine', from: f, to: f, dur: n.len * dt * 1.4, vol: this.calm ? 0.07 : 0.05, attack: 0.01 }, at, out);
+      const f = hz(n.midi);
+      this.tone({ wave: 'sine', from: f, to: f, dur: n.len * dt * 1.4, vol: calm ? 0.07 : 0.05, attack: 0.01 }, at, out);
+      if (calm) this.tone({ wave: 'sine', from: f * 2, to: f * 2, dur: n.len * dt * 2.2, vol: 0.014, attack: 0.01 }, at + dt, out);
     }
-    if (this.calm) return;
-    for (const n of at16(tr.lead)) {
-      const f = freqOf(n.midi);
-      // 네모·톱니파는 귀에 세게 들려서 작게, 그리고 위쪽을 깎는다
-      const soft = tr.leadWave === 'triangle';
-      this.tone({ wave: tr.leadWave, from: f, to: f, dur: Math.max(0.08, n.len * dt * 0.92), vol: soft ? 0.16 : 0.075, attack: 0.008, lowpass: soft ? undefined : 2600 }, at, out);
+    if (calm) return;
+    // 네모·톱니파는 귀에 세게 들려서 작게, 그리고 위쪽을 깎는다
+    const soft = tr.leadWave === 'triangle';
+    const voice = (list: Note[], k: number) => {
+      for (const n of at16(list)) {
+        const f = hz(n.midi);
+        const dur = Math.max(0.08, n.len * dt * 0.92);
+        this.tone({ wave: tr.leadWave, from: f, to: f, dur, vol: (soft ? 0.16 : 0.07) * k, attack: 0.008, lowpass: soft ? undefined : 2600 }, at, out);
+        if (!soft) this.tone({ wave: 'triangle', from: f * 1.004, to: f * 1.004, dur, vol: 0.05 * k, attack: 0.008 }, at, out);
+      }
+    };
+    voice(tr.lead, 1);
+    if (heat >= 1) voice(tr.harmony, 0.5);
+    if (tr.kick.includes(step)) {
+      this.tone({ wave: 'sine', from: 150, to: 42, dur: 0.14, vol: 0.32 }, at, out);
+      this.burst({ dur: 0.01, vol: 0.05, filter: 'highpass', freq: 2500 }, at, out);
     }
-    if (tr.kick.includes(step)) this.tone({ wave: 'sine', from: 150, to: 42, dur: 0.14, vol: 0.32 }, at, out);
     if (tr.snare.includes(step)) {
       this.burst({ dur: 0.12, vol: 0.13, filter: 'bandpass', freq: 1800, q: 0.8 }, at, out);
       this.tone({ wave: 'triangle', from: 220, to: 140, dur: 0.07, vol: 0.08 }, at, out);
     }
     if (tr.hat.includes(step)) this.burst({ dur: 0.035, vol: 0.05, filter: 'highpass', freq: 7000 }, at, out);
+    else if (heat >= 1 && step % 2 === 1) this.burst({ dur: 0.02, vol: 0.022, filter: 'highpass', freq: 9000 }, at, out);
+    // 여덟 마디가 새로 시작할 때 심벌
+    if (step % 128 === 0) this.burst({ dur: 0.9, vol: 0.045, filter: 'highpass', freq: 5500 }, at, out);
   }
 
   /** 개발용: 최종 출력 크기를 잴 수 있게 분석기를 붙인다 */
@@ -365,6 +491,22 @@ class Sfx {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
+}
+
+/** 방 울림: 빠르게 잦아드는 잡음 (좌우가 조금씩 달라 넓게 들린다) */
+function impulse(ctx: AudioContext, seconds: number): AudioBuffer {
+  const n = Math.floor(ctx.sampleRate * seconds);
+  const buf = ctx.createBuffer(2, n, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    let soft = 0;
+    for (let i = 0; i < n; i++) {
+      // 앞 값과 섞어 높은 소리를 둥글린다
+      soft = soft * 0.55 + (Math.random() * 2 - 1) * 0.45;
+      d[i] = soft * Math.pow(1 - i / n, 3.2);
+    }
+  }
+  return buf;
 }
 
 function store(key: string, value: string): void {

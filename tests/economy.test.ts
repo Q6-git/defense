@@ -7,6 +7,9 @@ function cfg(): GameConfig {
   return {
     ...defaultConfig(),
     startMoney: 1000,
+    // 콤보·완벽 방어 보너스는 combo.test.ts에서 따로 본다
+    combo: undefined,
+    perfect: undefined,
     waves: [
       { hpMul: 1, groups: [{ enemy: 'goo', count: 1, interval: 1, delay: 0 }] },
       { hpMul: 1, groups: [{ enemy: 'goo', count: 1, interval: 1, delay: 0 }] },
