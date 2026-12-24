@@ -10,7 +10,7 @@ import { GACHA_UNITS, UNIT_ORDER } from '../data/units';
 import { clearParts, GACHA, GACHA_POOL, pull, type PullResult } from '../gacha';
 import { sfx, VOLUME_STEPS, type Channel, type SoundId } from '../sfx';
 import { ACHIEVEMENTS, evaluate, type Progress, type RunStats } from '../achievements';
-import { loadBest, loadDeck, loadName, loadProgress, loadRanking, loadSetup, saveBest, saveDeck, saveName, saveProgress, saveRanking, saveSetup, type RunSetup } from '../storage';
+import { loadBest, loadDeck, loadName, loadProgress, loadRanking, loadSetup, loadStars, saveStars, saveBest, saveDeck, saveName, saveProgress, saveRanking, saveSetup, type RunSetup } from '../storage';
 import { addRank, cleanName, randomName, rankList, topUnits, type RankEntry } from '../ranking';
 import { fetchOnline, onlineEnabled, renameOnline, submitOnline } from '../online/ranking';
 import { LANGS, lang, loadFontFor, setLang, STR } from '../i18n';
@@ -19,9 +19,11 @@ import type { Grid } from '../core/types';
 import { BESTIARY, firstWave } from '../bestiary';
 import { ANIM_FRAME, MODEL_ANIMS } from '../view3d/anims';
 import { bulkGroup, forkAll, forkGroup, nextBulkStep } from '../core/bulk';
-import { Board3D, HOME, panView, zoomView, type Mark } from '../view3d/board';
+import { Board3D, HOME, QUALITY, panView, zoomView, type Mark } from '../view3d/board';
 import { OBSTACLE_SPRITE } from '../sprites';
-import { drawRange, Fx } from './fx';
+import { damageRank, shortNum, starsFor, starText } from '../rating';
+import { MAP_KEY } from '../music';
+import { drawRange, Fx, glowBlend, softTexture } from './fx';
 import { baseScale, button, card, fitText, icon, RoundBox, text, THEME, type Button, type Icon } from './ui';
 
 const PANEL_X = 1040;
@@ -69,20 +71,20 @@ const BRANCH_SHOT: Record<string, { color: number; width: number; fade: number; 
   rapid: { color: 0xffc94d, width: 2, fade: 70, sound: 'shoot', big: false },
   sniper: { color: 0xffffff, width: 4, fade: 240, sound: 'snipe', big: true },
   crusher: { color: 0x9aa0b4, width: 5, fade: 120, sound: 'blast', big: true },
-  pressure: { color: 0xff5a1a, width: 6, fade: 160, sound: 'blast', big: true },
-  highvolt: { color: 0xfff27a, width: 5, fade: 160, sound: 'crit', big: true },
-  steam: { color: 0xe8eef5, width: 14, fade: 300, sound: 'pulse', big: false },
-  press: { color: 0xffffff, width: 9, fade: 260, sound: 'snipe', big: true },
-  jet: { color: 0x3f9fe8, width: 18, fade: 300, sound: 'pulse', big: false },
-  sterilize: { color: 0x7fe0c8, width: 10, fade: 280, sound: 'snipe', big: true },
+  pressure: { color: 0xff5a1a, width: 6, fade: 160, sound: 'flame', big: true },
+  highvolt: { color: 0xfff27a, width: 5, fade: 160, sound: 'zap', big: true },
+  steam: { color: 0xe8eef5, width: 14, fade: 300, sound: 'iron', big: false },
+  press: { color: 0xffffff, width: 9, fade: 260, sound: 'iron', big: true },
+  jet: { color: 0x3f9fe8, width: 18, fade: 300, sound: 'jet', big: false },
+  sterilize: { color: 0x7fe0c8, width: 10, fade: 280, sound: 'jet', big: true },
 };
 
 /** 뽑기 가전의 공격 모양 */
 const KIND_SHOT: Partial<Record<UnitId, { color: number; width: number; fade: number; sound: SoundId; big: boolean }>> = {
-  stove: { color: 0xff8a2a, width: 5, fade: 120, sound: 'vacuum', big: false },
-  strip: { color: 0xffe14a, width: 3, fade: 140, sound: 'crit', big: false },
-  iron: { color: 0xffffff, width: 7, fade: 220, sound: 'blast', big: true },
-  dishwasher: { color: 0x4fb3f0, width: 11, fade: 260, sound: 'pulse', big: false },
+  stove: { color: 0xff8a2a, width: 5, fade: 120, sound: 'flame', big: false },
+  strip: { color: 0xffe14a, width: 3, fade: 140, sound: 'zap', big: false },
+  iron: { color: 0xffffff, width: 7, fade: 220, sound: 'iron', big: true },
+  dishwasher: { color: 0x4fb3f0, width: 11, fade: 260, sound: 'jet', big: false },
 };
 
 interface AbilityButton {
@@ -111,8 +113,9 @@ export class GameScene extends Phaser.Scene {
   /** 업적: 판을 넘어 쌓이는 진행 상황과 이번 판 기록 */
   private progress: Progress = loadProgress();
   private run!: RunStats;
-  /** 지금 떠 있는 업적 알림 수 (겹치지 않게 아래로 쌓는다) */
-  private popups = 0;
+  /** 차례를 기다리는 업적 알림 */
+  private popups: string[] = [];
+  private popupOn = false;
   /** 이번 판에 보여 준 L 포즈 안내 횟수 (처음 몇 번만) */
   private weighHints = 0;
   /** 이번 판에 들고 온 가전 (상점에 나오는 순서) */
@@ -172,6 +175,18 @@ export class GameScene extends Phaser.Scene {
   private toastTimer = 0;
   private bossLabel!: Phaser.GameObjects.Text;
   private clock = 0;
+  /** 상단 바에 보이는 돈 (실제 돈을 빠르게 따라간다) */
+  private shownMoney = -1;
+  /** 느린 화면 남은 시간(초): 보스를 잡은 순간 */
+  private slowmo = 0;
+  /** 다음 심장 박동 소리까지 (기지가 위험할 때) */
+  private beat = 0;
+  private comboBox!: { root: Phaser.GameObjects.Container; label: Phaser.GameObjects.Text; bar: Phaser.GameObjects.Graphics; shown: number };
+  private hudBar!: Phaser.GameObjects.Graphics;
+  private danger!: Phaser.GameObjects.Image;
+  private vignette!: Phaser.GameObjects.Image;
+  /** 카드 고르기 화면이 떠 있을 때 숫자 키로 고르는 함수 */
+  private pickByKey: ((i: number) => void) | null = null;
 
   /** 설치하려고 고른 유닛 */
   private placing: UnitId | null = null;
@@ -245,9 +260,13 @@ export class GameScene extends Phaser.Scene {
     this.aiming = null;
     this.selected = null;
     this.speed = 1;
+    this.shownMoney = -1;
+    this.slowmo = this.beat = 0;
+    this.pickByKey = null;
 
     this.board = null;
     if (this.sim.cfg.map.grid) this.attachBoard();
+    this.drawVignette();
     this.drawMap();
 
     this.world = this.add.graphics();
@@ -262,6 +281,8 @@ export class GameScene extends Phaser.Scene {
     this.hpText = chip(12, 110);
     this.moneyText = chip(130, 140);
     this.waveText = chip(278, 118);
+    this.hudBar = this.add.graphics();
+    this.buildCombo();
     this.preview = text(this, 408, 8, '', 15, THEME.textSoft);
     this.rewardText = text(this, 408, 28, '', 14, THEME.gold);
     // 맵·난이도 표시는 맵 오른쪽 위 구석에 (상단 바는 다음 웨이브 미리보기가 쓴다)
@@ -275,7 +296,8 @@ export class GameScene extends Phaser.Scene {
       map: this.setup.map, difficulty: this.setup.difficulty, endless: this.setup.endless,
       cleared: 0, placed: [], usedSkill: false, leaked: false, cards: 0,
     };
-    this.popups = 0;
+    this.popups = [];
+    this.popupOn = false;
     this.weighHints = 0;
     this.pauseBtn = button(this, 772, 28, 48, 40, '⏸️', () => this.setPaused(true), THEME.neutral, 18);
     this.muteBtn = button(this, 828, 28, 48, 40, sfx.muted ? '🔇' : '🔊', () => this.muteBtn.setText(sfx.toggleMute() ? '🔇' : '🔊'), THEME.neutral, 18);
@@ -298,6 +320,7 @@ export class GameScene extends Phaser.Scene {
     const onHidden = () => this.setPaused(true);
     this.game.events.on(Phaser.Core.Events.HIDDEN, onHidden);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.game.events.off(Phaser.Core.Events.HIDDEN, onHidden));
+    this.input.keyboard?.on('keydown', (ev: KeyboardEvent) => this.onHotkey(ev));
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
       if (this.placing || this.aiming) {
         const q = this.toGame(p.worldX, p.worldY);
@@ -319,10 +342,14 @@ export class GameScene extends Phaser.Scene {
     const { width, height } = this.sim.cfg.map;
     const layer = this.add.container(0, 0).setDepth(60);
     this.pickerLayer = layer;
-    const dim = this.add.rectangle(0, 0, width, height, THEME.overlay, 0.55).setOrigin(0).setInteractive();
+    const dim = this.add.rectangle(0, 0, width, height, THEME.overlay, 0.3).setOrigin(0).setInteractive();
+    // 게임용 상단 바와 오른쪽 패널은 시작 화면에서는 가린다
+    const cover = this.add.graphics();
+    cover.fillStyle(0x3a2f4a).fillRect(0, 0, width, 56).fillRect(960, 0, width - 960, height);
+    cover.fillStyle(0xffffff, 0.06).fillRect(960, 0, 3, height);
     const box = card(this, width / 2, height / 2, 640, 700, 'center', THEME.bar);
     const title = fitText(text(this, width / 2, 58, `🔌 ${STR.title}`, 36).setOrigin(0.5), 600);
-    layer.add([dim, box, title]);
+    layer.add([dim, cover, box, title, ...this.menuHeroes()]);
     const bestiaryBtn = button(this, 1120, 252, 230, 52, STR.bestiaryButton(this.progress.seen.length, BESTIARY.length), () => this.showBestiary(), THEME.green, 19);
     layer.add(bestiaryBtn.container);
     const rankBtn = button(this, 1120, 316, 230, 52, STR.rankingButton, () => this.showRanking(), THEME.orange, 19);
@@ -350,16 +377,33 @@ export class GameScene extends Phaser.Scene {
       const b = button(this, width / 2, y, 520, 68, '', () => this.changeSetup({ difficulty: id }, true), colors[id], 17);
       const name = STR.difficulties[id];
       b.label.setText(`${name.name}\n${name.desc}`).setAlign('center').setLineSpacing(2);
-      const info = text(this, 190, 0, `${STR.bestShort(loadBest({ ...this.setup, difficulty: id }))}\n❤️${d.startHp}`, 14, THEME.textOnDark).setOrigin(0.5).setAlign('center');
+      const info = text(this, 190, 0, `${STR.bestShort(loadBest({ ...this.setup, difficulty: id }))}\n❤️${d.startHp}  ${starText(loadStars({ ...this.setup, difficulty: id }))}`, 14, THEME.textOnDark).setOrigin(0.5).setAlign('center');
       b.container.add(info);
       if (id === this.difficulty) b.bg.setStrokeStyle(4, THEME.selected);
       layer.add(b.container);
     });
+    layer.add(fitText(text(this, width / 2, 581, STR.starHint, 15, THEME.textSoft).setOrigin(0.5), 520));
+    // 키보드가 있는 기기에서만 단축키 안내
+    if (!this.sys.game.device.input.touch) layer.add(fitText(text(this, width / 2, 684, STR.keysHint, 13, THEME.textSoft).setOrigin(0.5), 600));
     const on = this.setup.endless;
     const toggle = button(this, width / 2, 640, 520, 52, '', () => this.changeSetup({ endless: !on }), on ? THEME.purple : THEME.neutral, 17);
     toggle.label.setText(`${STR.endlessToggle(on)}\n${STR.endlessHint}`).setAlign('center').setFontSize(15);
     if (on) toggle.bg.setStrokeStyle(3, THEME.selected);
     layer.add(toggle.container);
+  }
+
+  /** 시작 화면 왼쪽 아래: 덱의 가전들이 통통 뛴다 */
+  private menuHeroes(): Phaser.GameObjects.GameObject[] {
+    const spots = [[84, 610, 130], [226, 628, 142], [150, 500, 108]];
+    return this.deck.slice(0, spots.length).flatMap((id, i) => {
+      const [x, y, size] = spots[i];
+      const shade = this.add.ellipse(x, y + size * 0.4, size * 0.7, size * 0.16, 0x1e1428, 0.4);
+      const pic = icon(this, x, y, id, this.sim.cfg.units[id].emoji, size);
+      const k = baseScale(pic);
+      const hop = this.tweens.add({ targets: pic, y: y - 16, scaleX: k * 0.97, scaleY: k * 1.04, duration: 420 + i * 60, delay: i * 140, yoyo: true, repeat: -1, repeatDelay: 260, ease: 'Quad.easeOut' });
+      pic.once(Phaser.GameObjects.Events.DESTROY, () => hop.remove());
+      return [shade, pic];
+    }).sort((a, b) => a.y - b.y);
   }
 
   /** 맵 선택 줄 */
@@ -372,7 +416,8 @@ export class GameScene extends Phaser.Scene {
       const x = width / 2 + (i - (MAP_ORDER.length - 1) / 2) * gap;
       const b = button(this, x, 160, gap - 8, 66, '', () => this.changeSetup({ map: id }), id === this.setup.map ? 0xfff0c8 : THEME.white, 16);
       const m = STR.maps[id];
-      fitText(b.label.setText(`${m.name}\n${m.desc}`).setAlign('center').setFontSize(14).setLineSpacing(2), gap - 16);
+      const got = DIFFICULTY_ORDER.reduce((a, d) => a + loadStars({ ...this.setup, map: id, difficulty: d }), 0);
+      fitText(b.label.setText(`${m.name}\n${m.desc}\n★${got}/${DIFFICULTY_ORDER.length * 3}`).setAlign('center').setFontSize(14).setLineSpacing(1), gap - 16);
       b.bg.setStrokeStyle(id === this.setup.map ? 4 : 2, id === this.setup.map ? THEME.selected : THEME.cardLine);
       layer.add(b.container);
     });
@@ -383,7 +428,12 @@ export class GameScene extends Phaser.Scene {
     if (this.pauseLayer || this.introLayer) return;
     const dt = Math.min(deltaMs / 1000, 0.25);
     this.clock += dt;
-    this.sim.update(dt * this.speed);
+    if (this.slowmo > 0) this.slowmo -= dt;
+    this.sim.update(dt * this.speed * (this.slowmo > 0 ? 0.25 : 1));
+    if (this.picking && this.board) {
+      // 시작 화면 뒤에서 카메라가 천천히 맵을 훑는다
+      this.board.setView({ zoom: 1.16, x: Math.sin(this.clock * 0.16) * 70, z: Math.sin(this.clock * 0.11) * 34 });
+    }
     this.fxLeft = FX_PER_FRAME;
     this.textLeft = TEXT_PER_FRAME;
     for (const ev of this.sim.drainEvents()) this.playEvent(ev);
@@ -396,6 +446,11 @@ export class GameScene extends Phaser.Scene {
     for (const [uid, t] of this.flashes) {
       if (t - dt <= 0) this.flashes.delete(uid);
       else this.flashes.set(uid, t - dt);
+    }
+    // 기지 HP가 30% 아래면 심장 박동
+    if (this.sim.phase === 'wave' && this.sim.hp < this.sim.cfg.startHp * 0.3 && (this.beat -= dt) <= 0) {
+      sfx.play('heartbeat');
+      this.beat = 1.05;
     }
     if (this.toastTimer > 0) {
       this.toastTimer -= dt;
@@ -639,7 +694,85 @@ export class GameScene extends Phaser.Scene {
     this.toastTimer = sec;
   }
 
+  /** 소리를 화면 가로 위치에 맞춰 좌우로 낸다 */
+  private snd(id: SoundId, x: number, opts: { pitch?: number; vol?: number } = {}): void {
+    sfx.play(id, { ...opts, pan: (x / PANEL_X) * 2 - 1 });
+  }
+
+  /** 단축키: 1~7 가전, Q/E 스킬, U 업그레이드, Space 웨이브, F 배속. 카드 화면에서는 숫자로 고른다 */
+  private onHotkey(ev: KeyboardEvent): void {
+    if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (this.pauseLayer || this.introLayer || this.picking || this.sim.finished) return;
+    const n = /^(?:Digit|Numpad)([1-9])$/.exec(ev.code);
+    if (this.sim.offer) {
+      if (n) this.pickByKey?.(Number(n[1]) - 1);
+      return;
+    }
+    if (n) {
+      const slot = this.shopBtns[Number(n[1]) - 1];
+      if (!slot) return;
+      if (this.sim.money >= this.sim.placeCost(slot.id)) {
+        sfx.play('click');
+        this.choosePlacing(slot.id);
+      } else sfx.play('error');
+      return;
+    }
+    switch (ev.code) {
+      case 'KeyQ': return this.useAbility(ABILITY_ORDER[0]);
+      case 'KeyE': return this.useAbility(ABILITY_ORDER[1]);
+      case 'KeyF': return this.cycleSpeed();
+      // 갈림길은 되돌릴 수 없으니 키로 고르지 않는다
+      case 'KeyU': return void (this.selected && this.sim.upgradeOptions(this.selected).length === 1 && this.upgradeSelected());
+      case 'Space':
+        ev.preventDefault();
+        this.sim.apply({ type: 'startWave' });
+    }
+  }
+
   // ───────────────────────── UI 구성
+
+  /** 맵 가장자리를 살짝 어둡게 해 가운데로 눈이 가게 하고, 기지가 위험하면 붉게 물들인다 */
+  private drawVignette(): void {
+    const { area } = this.sim.cfg.map;
+    const paint = (color: string, inner: number) => (c: CanvasRenderingContext2D) => {
+      const g = c.createRadialGradient(128, 116, 128 * inner, 128, 128, 182);
+      g.addColorStop(0, `rgba(${color},0)`);
+      g.addColorStop(1, `rgba(${color},1)`);
+      return g;
+    };
+    softTexture(this, 'vignette', 256, 256, paint('38,18,52', 0.62));
+    softTexture(this, 'vignette_red', 256, 256, paint('230,30,40', 0.45));
+    const put = (key: string) => this.add.image(area.x, area.y, key).setOrigin(0).setDisplaySize(area.w, area.h);
+    this.vignette = put('vignette').setAlpha(0.5);
+    this.danger = put('vignette_red').setAlpha(0);
+  }
+
+  /** 콤보 표시: 맵 오른쪽 위, 아래에 끊기기까지 남은 시간 막대 */
+  private buildCombo(): void {
+    const label = text(this, 0, 0, '', 30, '#ffffff').setOrigin(1, 0.5).setStroke('#7a2a00', 7);
+    const bar = this.add.graphics();
+    this.comboBox = { root: this.add.container(PANEL_X - 18, 172, [label, bar]).setDepth(6).setVisible(false), label, bar, shown: 0 };
+  }
+
+  private renderCombo(): void {
+    const { root, label, bar } = this.comboBox;
+    const n = this.sim.combo;
+    root.setVisible(n >= 3);
+    if (n !== this.comboBox.shown && n >= 3) {
+      const hot = n >= 40 ? '#ff5fa2' : n >= 20 ? '#ff8a3a' : n >= 10 ? '#ffd35a' : '#ffffff';
+      label.setText(STR.combo(n)).setColor(hot).setFontSize(Math.min(44, 26 + n * 0.45));
+      root.setScale(1.22);
+    }
+    this.comboBox.shown = n;
+    root.setScale(1 + (root.scaleX - 1) * 0.82);
+    const left = Phaser.Math.Clamp(this.sim.comboTime / (this.sim.cfg.combo?.window ?? 1), 0, 1);
+    bar.clear();
+    if (n >= 3) {
+      bar.fillStyle(0x3a2230, 0.55).fillRoundedRect(-124, 26, 124, 8, 4);
+      if (left > 0.05) bar.fillStyle(0xffc93a).fillRoundedRect(-122 + 120 * (1 - left), 28, 120 * left, 4, 2);
+    }
+  }
+
 
   private buildShop(): void {
     text(this, PANEL_X + 16, 66, STR.shop, 16, THEME.textSoft);
@@ -661,6 +794,7 @@ export class GameScene extends Phaser.Scene {
       const tier = masteryTier(mastery);
       if (tier) btn.container.addAt(this.tierFrame(0, -2, 108, h, tier, 16), 0);
       if (mastery > 0) btn.container.add(text(this, 50, -h / 2 + 1, STR.enhanceLevel(mastery), compact ? 12 : 14, tier ? hex(tierColor(tier)) : THEME.textSoft).setOrigin(1, 0).setStroke('#ffffff', 4));
+      if (!this.sys.game.device.input.touch) btn.container.add(text(this, -48, -h / 2 + 1, String(i + 1), 11, THEME.textSoft));
       return { id, btn };
     });
   }
@@ -764,6 +898,8 @@ export class GameScene extends Phaser.Scene {
     const at = this.sp(u.x, u.y, 30);
     this.floatText(at.x, at.y - 10, label, branch !== undefined ? THEME.pink : THEME.gold, 18);
     if (branch !== undefined) this.burst(at.x, at.y, color, 12, 60);
+    this.fx.pillar(center.x, center.y, color, branch !== undefined);
+    if (branch !== undefined) sfx.play('evolve');
     this.punch.set(u.uid, 1.5);
   }
 
@@ -1077,8 +1213,11 @@ export class GameScene extends Phaser.Scene {
         g.fillStyle(0xffffff).fillRect(sx, head.y - 16, 6, 6);
         g.fillStyle(0x4f8fd0).fillRect(sx + 1, head.y - 15, 4, 4);
       }
-      g.fillStyle(0x000000, 0.6).fillRect(head.x - w / 2, head.y - 8, w, 4);
-      g.fillStyle(0xff5a5a).fillRect(head.x - w / 2, head.y - 8, (w * Math.max(0, e.hp)) / e.maxHp, 4);
+      // 체력바: 남은 만큼 초록 → 노랑 → 빨강
+      const hp = Math.max(0, e.hp) / e.maxHp;
+      g.fillStyle(0x2b1a2e, 0.75).fillRect(head.x - w / 2 - 1, head.y - 9, w + 2, 7);
+      g.fillStyle(hp > 0.6 ? 0x6fdc6a : hp > 0.3 ? 0xffc93a : 0xff5a5a).fillRect(head.x - w / 2, head.y - 8, w * hp, 5);
+      g.fillStyle(0xffffff, 0.35).fillRect(head.x - w / 2, head.y - 8, w * hp, 2);
       if (e.stunTime > 0) {
         for (let i = 0; i < 3; i++) {
           const a = t * 6 + (i * Math.PI * 2) / 3;
@@ -1093,6 +1232,7 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  private bossTrail = { uid: 0, v: 1 };
   /** 보스 체력바와 설치·조준 미리보기 */
   private renderOverlay(): void {
     const gm = this.sim;
@@ -1104,9 +1244,16 @@ export class GameScene extends Phaser.Scene {
     if (boss) {
       const name = STR.bossNames[boss.def.id] ?? STR.bossName;
       if (this.bossLabel.text !== name) this.bossLabel.setText(name);
-      o.fillStyle(0x000000, 0.6).fillRect(320, 66, 400, 14);
-      o.fillStyle(0xb04ae0).fillRect(320, 66, (400 * Math.max(0, boss.hp)) / boss.maxHp, 14);
-      o.lineStyle(1, 0xffffff, 0.5).strokeRect(320, 66, 400, 14);
+      const k = Math.max(0, boss.hp) / boss.maxHp;
+      // 흰 막대가 뒤따라 줄어들어 방금 넣은 피해가 보인다
+      if (this.bossTrail.uid !== boss.uid) this.bossTrail = { uid: boss.uid, v: 1 };
+      this.bossTrail.v = Math.max(k, this.bossTrail.v - 0.004);
+      o.fillStyle(0x2b1a2e, 0.85).fillRoundedRect(316, 62, 408, 22, 11);
+      if (this.bossTrail.v > 0.04) o.fillStyle(0xffffff, 0.85).fillRoundedRect(320, 66, 400 * this.bossTrail.v, 14, 7);
+      if (k > 0.04) {
+        o.fillStyle(k < 0.3 ? 0xff4a6a : 0xb04ae0).fillRoundedRect(320, 66, 400 * k, 14, 7);
+        o.fillStyle(0xffffff, 0.3).fillRoundedRect(324, 68, Math.max(6, 400 * k - 8), 4, 2);
+      }
     }
 
     // 설치 / 조준 미리보기 (3D는 바닥 표시를 render3d가 그리고, 여기서는 반투명 가전 그림만)
@@ -1150,7 +1297,21 @@ export class GameScene extends Phaser.Scene {
     // HUD
     const waveText = gm.endless ? STR.waveEndless(gm.wave) : STR.wave(gm.wave, gm.totalWaves);
     this.hpText.setText(`${STR.hp} ${gm.hp}`);
-    this.moneyText.setText(`${STR.money} ${gm.money}`);
+    // 돈은 숫자가 굴러가며 따라간다
+    this.shownMoney = this.shownMoney < 0 || Math.abs(gm.money - this.shownMoney) < 2 ? gm.money : this.shownMoney + (gm.money - this.shownMoney) * 0.22;
+    this.moneyText.setText(`${STR.money} ${Math.round(this.shownMoney)}`);
+    const low = gm.hp > 0 && gm.hp < gm.cfg.startHp * 0.3;
+    this.hpText.setColor(low ? THEME.danger : THEME.text).setScale(low ? 1 + 0.05 * Math.sin(t * 8) : 1);
+    this.danger.setAlpha(low && !this.picking ? 0.34 + 0.16 * Math.sin(t * 6) : 0);
+    // 웨이브 진행 막대 (웨이브 칸 아래쪽)
+    this.hudBar.clear();
+    if (gm.phase === 'wave') {
+      this.hudBar.fillStyle(0xd8e6ee).fillRoundedRect(294, 39, 86, 5, 2.5);
+      if (gm.waveProgress > 0.04) this.hudBar.fillStyle(0x3fa6d8).fillRoundedRect(294, 39, 86 * gm.waveProgress, 5, 2.5);
+    }
+    // 넓은 면을 덧칠하는 효과라 느린 기기에서는 끈다
+    this.vignette.setVisible(!!this.board && QUALITY.level === 0);
+    this.renderCombo();
     this.waveText.setText(waveText);
     const cardTag = gm.cards.length ? `${STR.cardCount(gm.cards.length)}  ` : '';
     this.diffLabel.setText(`${cardTag}${STR.maps[this.setup.map as MapId]?.name ?? ''}  ${STR.difficulties[this.difficulty].name}${gm.endless ? ' ♾️' : ''}`);
@@ -1260,6 +1421,7 @@ export class GameScene extends Phaser.Scene {
       if (lv.shred) lines.push(`${s.shred} ${lv.shred}`);
       if (lv.globalSlow) lines.push(`${s.globalSlow} ${to(lv.globalSlow, nx?.globalSlow, pct)}`);
       if (lv.globalVuln) lines.push(`${s.globalVuln} ${to(lv.globalVuln, nx?.globalVuln, (v) => `+${pct(v)}`)}`);
+      if (u && u.dealt > 0) lines.push(STR.dealt(shortNum(u.dealt), u.kills));
     }
     // 줄이 많으면(갈래 설명 + 지원 수치) 아래 버튼을 가리지 않게 글씨를 줄인다
     const key = lines.join('\n');
@@ -1331,14 +1493,14 @@ export class GameScene extends Phaser.Scene {
           // 그릴: 지질수록 굵어지는 광선
           this.fx.beam(from.x, from.y, to.x, to.y, this.sim.findUnit(ev.unit)?.rampMul ?? 1);
           if (Math.random() < 0.3) this.fx.impact(to.x, to.y, 0xff8a2a);
-          sfx.play('beam');
+          this.snd('beam', from.x);
           break;
         }
         this.fx.muzzle(from.x, from.y, angle, radius);
         if (style) {
           this.fx.tracer(from.x, from.y, to.x, to.y, style.color, style.width, style.fade);
           this.fx.impact(to.x, to.y, style.color === 0xffffff ? 0xffd35a : style.color, style.big);
-          sfx.play(style.sound);
+          this.snd(style.sound, from.x);
           break;
         } else if (proj) {
           const dur = (Phaser.Math.Distance.Between(from.x, from.y, to.x, to.y) / PROJECTILE_SPEED) * 1000;
@@ -1355,19 +1517,19 @@ export class GameScene extends Phaser.Scene {
           this.fx.tracer(from.x, from.y, to.x, to.y, 0x9aa0b4, 3, 80);
           this.fx.impact(to.x, to.y, 0x9aa0b4);
         }
-        sfx.play(ev.kind === 'vacuum' ? 'vacuum' : 'shoot');
+        this.snd(ev.kind === 'vacuum' ? 'vacuum' : ev.kind === 'toaster' ? 'toast' : 'shoot', from.x);
         break;
       }
       case 'blast': {
         this.fx.explosion(ev.x, ev.y, ev.r);
-        sfx.play('blast');
+        this.snd('blast', ev.x);
         break;
       }
       case 'pulse': {
         this.recoil(ev.unit);
         const kind = ev.branch === 'frost' ? 'frost' : ev.branch === 'typhoon' ? 'typhoon' : ev.branch === 'suction' ? 'suction' : 'plain';
         this.fx.wind(ev.x, ev.y, ev.r, kind);
-        sfx.play(kind === 'suction' ? 'vacuum' : 'pulse');
+        this.snd(ev.color === this.sim.cfg.units.swatter?.color ? 'zap' : ev.branch === 'flamer' ? 'flame' : kind === 'suction' ? 'vacuum' : kind === 'frost' ? 'frost' : 'pulse', ev.x);
         break;
       }
       case 'hit':
@@ -1377,9 +1539,9 @@ export class GameScene extends Phaser.Scene {
           const t = text(this, ev.x, ev.y - 16, STR.crit(ev.amount), 22, '#ffe14a').setOrigin(0.5).setDepth(12).setStroke('#7a2a00', 4).setScale(0.4);
           this.tweens.add({ targets: t, scale: 1.1, duration: 120, ease: 'Back.easeOut' });
           this.tweens.add({ targets: t, y: ev.y - 50, alpha: 0, delay: 250, duration: 450, onComplete: () => t.destroy() });
-          sfx.play('crit');
+          this.snd('crit', ev.x);
         } else {
-          sfx.play('hit');
+          this.snd('hit', ev.x);
         }
         break;
       case 'kill': {
@@ -1387,13 +1549,31 @@ export class GameScene extends Phaser.Scene {
         this.progress.killsBy[ev.enemy] = (this.progress.killsBy[ev.enemy] ?? 0) + 1;
         if (ev.enemy === 'sixseven') this.progress.sixseven++;
         const def = this.sim.cfg.enemies[ev.enemy];
+        if (def.boss) {
+          // 보스를 잡은 순간: 잠깐 느려지고 크게 터진다
+          this.slowmo = 0.9;
+          this.fx.glow(ev.x, ev.y, 320, 0xffd35a, 700, 1);
+          this.fx.explosion(ev.x, ev.y, 120);
+          this.fx.confetti(ev.x, ev.y, 40);
+          this.cameras.main.shake(500, 0.012);
+          sfx.play('bossDown');
+        }
         if (--this.fxLeft < 0) break;
         const ghost = icon(this, ev.x, ev.y, def.id, def.emoji, def.radius * 2.6).setDepth(8);
         const s0 = baseScale(ghost);
         this.tweens.add({ targets: ghost, scaleX: s0 * 1.6, scaleY: s0 * 0.4, alpha: 0, duration: 220, ease: 'Quad.easeOut', onComplete: () => ghost.destroy() });
-        this.fx.pop(ev.x, ev.y, def.color);
+        const big = !!def.boss || def.radius >= 18;
+        this.fx.pop(ev.x, ev.y, def.color, big);
+        this.fx.coin(ev.x, ev.y, 150, 28, () => this.moneyText.active && this.tweens.add({ targets: this.moneyText, scale: { from: 1.12, to: 1 }, duration: 120 }));
         if (this.textLeft-- > 0) this.floatText(ev.x, ev.y, `+${ev.reward}`, THEME.gold);
-        sfx.play('pop');
+        this.snd(big ? 'splat' : 'pop', ev.x, { pitch: 1 + Math.min(0.5, this.sim.combo * 0.012) });
+        break;
+      }
+      case 'combo': {
+        const step = Math.min(8, ev.count / 10);
+        this.floatText(PANEL_X - 80, 256, `+💰${ev.reward}`, THEME.gold, 22);
+        this.fx.glow(PANEL_X - 80, 172, 90, 0xffb02e, 320, 0.7, 5);
+        sfx.play('combo', { pitch: Math.pow(2, (step * 2) / 12) });
         break;
       }
       case 'leak': {
@@ -1403,7 +1583,8 @@ export class GameScene extends Phaser.Scene {
         const { width, height } = this.sim.cfg.map;
         const red = this.add.rectangle(0, 0, width, height, 0xff0000, 0.25).setOrigin(0).setDepth(40);
         this.tweens.add({ targets: red, alpha: 0, duration: 400, onComplete: () => red.destroy() });
-        sfx.play('leak');
+        this.board?.hurt(this.clock);
+        this.snd('leak', ev.x);
         break;
       }
       case 'income':
@@ -1415,24 +1596,30 @@ export class GameScene extends Phaser.Scene {
         if (ev.id === 'plunger') this.plungerFx(ev.x, ev.y, ev.r);
         else {
           sfx.play('overload');
-          this.cameras.main.flash(250, 255, 230, 80);
+          this.flashMap(0xffe650, 0.4, 420);
+          // 가전마다 번개가 내리꽂힌다
+          for (const u of this.sim.units.slice(0, 12)) {
+            const h = this.sp(u.x, u.y);
+            this.fx.lightning(h.x + 30, h.y - 150, h.x, h.y - 20, 0xffe650);
+          }
         }
         break;
       case 'shieldHit':
         this.punch.set(ev.enemy, Math.max(this.punch.get(ev.enemy) ?? 1, 1.1));
         this.fx.impact(ev.x, ev.y, 0x4f8fd0, ev.left === 0);
-        sfx.play(ev.left === 0 ? 'crit' : 'hit');
+        this.snd(ev.left === 0 ? 'shatter' : 'clang', ev.x);
         break;
       case 'bolt':
         for (let i = 1; i < ev.points.length; i++) {
           const a = ev.points[i - 1];
           const b = ev.points[i];
-          this.fx.tracer(a.x, a.y, b.x, b.y, 0xffe14a, 3, 140);
+          this.fx.lightning(a.x, a.y, b.x, b.y, 0xffe14a);
           if (i > 1) this.fx.impact(b.x, b.y, 0xffe14a);
         }
         break;
       case 'heal':
         this.fx.heal(ev.x, ev.y, ev.r);
+        this.snd('heal', ev.x);
         break;
       case 'weigh': {
         // 식스세븐이 6 또는 7을 골랐다: 머리 위에 큰 숫자
@@ -1445,7 +1632,7 @@ export class GameScene extends Phaser.Scene {
       }
       case 'sixtySeven':
         this.pop67(STR.sixtySeven(ev.kills));
-        this.cameras.main.flash(200, 255, 220, 120);
+        this.flashMap(0xffdc78, 0.3, 380);
         sfx.play('coin');
         break;
       case 'taunt': {
@@ -1473,6 +1660,7 @@ export class GameScene extends Phaser.Scene {
         }
         if (ev.boss) {
           this.cameras.main.shake(800, 0.006);
+          this.bossWarning();
           sfx.play('boss');
         } else sfx.play('wave');
         break;
@@ -1487,6 +1675,14 @@ export class GameScene extends Phaser.Scene {
           this.checkAchievements();
           this.banner(STR.clearBanner(ev.bonus + ev.income, gain), '#ffd35a', 0.8);
           this.showToast(STR.clearDetail(ev.bonus, ev.income, gain), 3);
+          if (ev.perfectBonus > 0) {
+            const at = text(this, 520, 372, STR.perfect(ev.perfect, ev.perfectBonus), 24, '#c8f5ff').setOrigin(0.5).setDepth(45).setStroke('#2f5a78', 7).setScale(0.3).setAlpha(0);
+            this.tweens.chain({ targets: at, tweens: [
+              { scale: 1, alpha: 1, delay: 260, duration: 220, ease: 'Back.easeOut' },
+              { alpha: 0, y: 340, delay: 900, duration: 260 },
+            ], onComplete: () => at.destroy() });
+            this.time.delayedCall(260, () => sfx.play('perfect'));
+          }
         }
         sfx.play('clear');
         break;
@@ -1563,16 +1759,44 @@ export class GameScene extends Phaser.Scene {
   }
 
   private banner(s: string, color: string, hold = 1): void {
-    const t = text(this, -300, 300, s, 52, color).setOrigin(0.5).setDepth(45).setStroke('#4a3b34', 9);
+    const label = fitText(text(this, 0, 0, s, 50, color).setOrigin(0.5).setStroke('#4a3b34', 9), 900, 24);
+    // 글자 뒤에 양끝이 뾰족한 띠를 깔아 밝은 맵에서도 잘 읽히게
+    const w = label.width / 2 + 70;
+    const g = this.add.graphics();
+    const band = (h: number, c: number, a: number) => g.fillStyle(c, a).fillPoints([[-w - h / 2, 0], [-w, -h / 2], [w, -h / 2], [w + h / 2, 0], [w, h / 2], [-w, h / 2]].map(([x, y]) => new Phaser.Math.Vector2(x, y)), true);
+    band(84, 0xffffff, 0.25);
+    band(74, 0x3a2a48, 0.62);
+    const t = this.add.container(-400, 300, [g, label]).setDepth(45);
     this.tweens.chain({
       targets: t,
       tweens: [
         { x: 520, duration: 260, ease: 'Back.easeOut' },
         { x: 540, duration: hold * 700 },
-        { x: 1400, alpha: 0, duration: 260, ease: 'Quad.easeIn' },
+        { x: 1500, alpha: 0, duration: 260, ease: 'Quad.easeIn' },
       ],
       onComplete: () => t.destroy(),
     });
+  }
+
+  /** 보스 경고: 위아래로 흐르는 사선 띠 */
+  private bossWarning(): void {
+    const { area } = this.sim.cfg.map;
+    // 오른쪽 패널로 넘치지 않게 맵 넓이로 자른다
+    const shape = this.make.graphics().fillStyle(0xffffff).fillRect(area.x, area.y, area.w, area.h);
+    const mask = shape.createGeometryMask();
+    this.time.delayedCall(2300, () => shape.destroy());
+    for (const [y, dir] of [[area.y + 58, 1], [area.y + area.h - 60, -1]]) {
+      const g = this.add.graphics();
+      g.fillStyle(0xd8283a, 0.9).fillRect(-200, -17, area.w + 400, 34);
+      for (let x = -200; x < area.w + 400; x += 220) {
+        g.fillStyle(0x2b1a2e).fillPoints([[x, -17], [x + 24, -17], [x + 8, 17], [x - 16, 17]].map(([a, b]) => new Phaser.Math.Vector2(a, b)), true);
+      }
+      const words = Array.from({ length: 7 }, (_, i) => text(this, -200 + i * 220 + 116, 0, STR.bossWarn, 21, '#ffffff').setOrigin(0.5));
+      const c = this.add.container(0, y, [g, ...words]).setDepth(44).setScale(1, 0).setMask(mask);
+      this.tweens.add({ targets: c, scaleY: 1, duration: 160 });
+      this.tweens.add({ targets: c, x: dir * 180, duration: 2000 });
+      this.tweens.add({ targets: c, scaleY: 0, delay: 1800, duration: 200, onComplete: () => c.destroy() });
+    }
   }
 
   /** 화면 가운데 큰 알림 (같은 종류가 이미 떠 있으면 새것으로 바꾼다) */
@@ -1660,27 +1884,38 @@ export class GameScene extends Phaser.Scene {
   /** 새로 달성한 업적이 있으면 알림을 띄우고 진행 상황을 저장한다 */
   private checkAchievements(): void {
     for (const a of evaluate(this.run, this.progress)) {
-      const slot = this.popups++;
       // 지옥 클리어는 덱 칸이 늘어난다는 것도 함께 알린다
-      const label = `${STR.achUnlocked(STR.achievements[a.id]?.name ?? a.id, a.reward)}${a.id === 'clear_hell' ? `  ${STR.deckSlotUnlocked(DECK.hell)}` : ''}`;
-      const box = new RoundBox(this, 0, 0, 620, 50, THEME.yellow, 16, 4);
-      const t = fitText(text(this, 0, -2, label, 20).setOrigin(0.5), 600);
-      const c = this.add.container(520, -40, [box, t]).setDepth(75);
-      this.tweens.chain({
-        targets: c,
-        tweens: [
-          { y: 100 + slot * 60, duration: 350, ease: 'Back.easeOut' },
-          { y: 100 + slot * 60, duration: 2600 },
-          { alpha: 0, duration: 400 },
-        ],
-        onComplete: () => {
-          c.destroy();
-          this.popups = Math.max(0, this.popups - 1);
-        },
-      });
-      sfx.play('win');
+      this.popups.push(`${STR.achUnlocked(STR.achievements[a.id]?.name ?? a.id, a.reward)}${a.id === 'clear_hell' ? `  ${STR.deckSlotUnlocked(DECK.hell)}` : ''}`);
     }
     saveProgress(this.progress);
+    if (!this.popupOn) this.nextPopup();
+  }
+
+  /** 업적 알림을 하나씩 차례로 보여 준다 (한꺼번에 떠서 결과 화면을 덮지 않게) */
+  private nextPopup(): void {
+    const label = this.popups.shift();
+    this.popupOn = label !== undefined;
+    if (label === undefined) return;
+    const box = new RoundBox(this, 0, 0, 520, 46, THEME.yellow, 16, 4);
+    const t = fitText(text(this, 0, -2, label, 19).setOrigin(0.5), 496);
+    const y = this.sim.finished ? 34 : 92;
+    const c = this.add.container(520, -40, [box, t]).setDepth(75);
+    this.tweens.chain({
+      targets: c,
+      tweens: [{ y, duration: 300, ease: 'Back.easeOut' }, { y, duration: 1700 }, { y: -40, duration: 220, ease: 'Quad.easeIn' }],
+      onComplete: () => {
+        c.destroy();
+        this.nextPopup();
+      },
+    });
+    sfx.play('win');
+  }
+
+  /** 맵 전체가 잠깐 물드는 번쩍임 (화면을 다 덮어 눈부시지 않게 옅게) */
+  private flashMap(color: number, alpha: number, ms: number): void {
+    const { area } = this.sim.cfg.map;
+    const f = this.add.rectangle(area.x, area.y, area.w, area.h, color, alpha).setOrigin(0).setDepth(40).setBlendMode(glowBlend(this));
+    this.tweens.add({ targets: f, alpha: 0, duration: ms, onComplete: () => f.destroy() });
   }
 
   /** 덱 편성 화면: 가진 가전 중 최대 6종(지옥을 깨면 7종)을 고른다 */
@@ -1892,11 +2127,13 @@ export class GameScene extends Phaser.Scene {
   /** 지금 상황에 맞는 배경음을 고른다: 시작 화면, 웨이브(대기 중에는 잔잔하게), 보스, 「L을 가져가!」 */
   private syncMusic(): void {
     const gm = this.sim;
+    const heat = gm.wave >= 12 || gm.combo >= 20 || gm.enemies.length >= 25 ? 1 : 0;
+    const key = MAP_KEY[this.setup.map] ?? 0;
     if (this.picking) return sfx.music('menu');
     if (gm.finished) return sfx.music(null);
-    if (gm.enemies.some((e) => e.def.id === 'dancer')) return sfx.music('dancer');
-    if (gm.enemies.some((e) => e.def.boss)) return sfx.music('boss');
-    sfx.music('wave', gm.phase !== 'wave');
+    if (gm.enemies.some((e) => e.def.id === 'dancer')) return sfx.music('dancer', { heat: 1 });
+    if (gm.enemies.some((e) => e.def.boss)) return sfx.music('boss', { heat: 1, key });
+    sfx.music('wave', { calm: gm.phase !== 'wave', heat, key });
   }
 
   /**
@@ -2320,7 +2557,12 @@ ${info.tip}`, 15, THEME.text).setWordWrapWidth(320, true).setLineSpacing(3),
     this.select(null);
     const { width, height } = gm.cfg.map;
     const layer = this.add.container(0, 0).setDepth(65);
-    const close = () => layer.destroy();
+    const close = () => {
+      this.pickByKey = null;
+      layer.destroy();
+    };
+    const picks: (() => void)[] = [];
+    this.pickByKey = (i) => picks[i]?.();
     const dim = this.add.rectangle(0, 0, width, height, THEME.overlay, 0.6).setOrigin(0).setInteractive();
     const title = text(this, width / 2, 110, STR.cardTitle(gm.wave), 34, THEME.textOnDark).setOrigin(0.5).setStroke('#4a3b34', 8);
     layer.add([dim, title]);
@@ -2334,6 +2576,7 @@ ${info.tip}`, 15, THEME.text).setWordWrapWidth(320, true).setLineSpacing(3),
       const pick = () => {
         if (gm.apply({ type: 'pickCard', index: i }).ok) close();
       };
+      picks.push(pick);
       const bg = new RoundBox(this, 0, 0, 260, 360, THEME.white, 20, 6).setStrokeStyle(6, color);
       bg.setInteractive(new Phaser.Geom.Rectangle(-130, -180, 260, 366), Phaser.Geom.Rectangle.Contains);
       if (bg.input) bg.input.cursor = 'pointer';
@@ -2346,8 +2589,23 @@ ${info.tip}`, 15, THEME.text).setWordWrapWidth(320, true).setLineSpacing(3),
       const desc = text(this, 0, 55, info?.desc ?? '', 17, THEME.text).setOrigin(0.5).setAlign('center').setLineSpacing(6).setWordWrapWidth(230, true);
       const owned = gm.cardCount(c.id);
       const stack = text(this, 0, 118, c.max > 1 ? STR.cardOwned(owned, c.max) : '', 14, THEME.textSoft).setOrigin(0.5);
-      const cont = this.add.container(x, y + 40, [bg, tag, tagText, emoji, name, desc, stack]).setAlpha(0);
+      // 그림 뒤 등급 색 빛, 전설은 카드 뒤로 빛살이 돈다
+      const halo = this.add.image(0, -80, 'fx_glow').setTint(color).setDisplaySize(170, 150).setAlpha(0.45);
+      const cont = this.add.container(x, y + 40, [bg, halo, tag, tagText, emoji, name, desc, stack]).setAlpha(0);
+      if (kind === 'legend') {
+        const rays = this.add.graphics();
+        for (let k = 0; k < 12; k++) {
+          const a = (k * Math.PI) / 6;
+          rays.fillStyle(0xffd35a, 0.28).fillTriangle(0, 0, Math.cos(a - 0.11) * 290, Math.sin(a - 0.11) * 290, Math.cos(a + 0.11) * 290, Math.sin(a + 0.11) * 290);
+        }
+        cont.addAt(rays, 0);
+        const spin = this.tweens.add({ targets: rays, angle: 360, duration: 24000, repeat: -1 });
+        rays.once(Phaser.GameObjects.Events.DESTROY, () => spin.remove());
+      }
       layer.add(cont);
+      const bob = this.tweens.add({ targets: emoji, y: -86, duration: 900 + i * 70, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+      emoji.once(Phaser.GameObjects.Events.DESTROY, () => bob.remove());
+      this.time.delayedCall(i * 90, () => sfx.play('card', { pitch: 1 + i * 0.12 }));
       // 한 장씩 아래에서 올라온다
       this.tweens.add({ targets: cont, y, alpha: 1, delay: i * 90, duration: 260, ease: 'Back.easeOut' });
       bg.on('pointerover', () => cont.setScale(1.04)).on('pointerout', () => cont.setScale(1));
@@ -2529,19 +2787,60 @@ ${info.tip}`, 15, THEME.text).setWordWrapWidth(320, true).setLineSpacing(3),
     if (rank > 0) lines.push(STR.rankedAt(rank));
     if (online) onlineLine = lines.push(STR.onlineSending) - 1;
     lines.push(STR.runReward(this.runParts));
-    // 줄 수에 맞춰 창 높이를 정한다
+    if (this.sim.bestCombo >= 3) lines.push(STR.bestCombo(this.sim.bestCombo));
+    // ★ 평가: 이긴 판만. 무한 모드에서 이어 하다 진 판은 이미 매겼다
+    const stars = starsFor(won, this.sim.hp, this.sim.cfg.startHp);
+    if (stars) saveStars(this.setup, stars);
+    const mvp = damageRank(this.sim.damageBy, 5);
+    // 줄 수에 맞춰 창 높이를 정한다. 왼쪽은 판 기록, 오른쪽은 가전별 피해 순위
     const canContinue = won && !!this.sim.cfg.extraWave;
-    const bodyH = lines.length * 31;
-    const btnOff = 105 + bodyH + 40;
-    const boxH = btnOff + (canContinue ? 135 : 60);
+    const head = won ? 160 : 100;
+    const bodyH = Math.max(lines.length * 31, mvp.length ? 40 + mvp.length * 44 : 0);
+    const btnOff = head + bodyH + 45;
+    const boxH = btnOff + (canContinue ? 115 : 50);
     const top = height / 2 - boxH / 2;
+    const wide = mvp.length > 0;
+    const colL = width / 2 - (wide ? 210 : 0), colR = width / 2 + 40;
     const dim = this.add.rectangle(0, 0, width, height, THEME.overlay, 0.55).setOrigin(0).setInteractive();
-    const box = card(this, width / 2, height / 2, 540, boxH, 'center', THEME.bar).setStrokeStyle(4, won ? THEME.selected : THEME.red);
-    const title = text(this, width / 2, top + 55, won ? `🏆 ${STR.victory}` : `💥 ${STR.gameOver}`, 34).setOrigin(0.5);
-    body = text(this, width / 2, top + 100, lines.join('\n'), 20, THEME.text).setOrigin(0.5, 0).setAlign('center').setLineSpacing(6);
+    const box = card(this, width / 2, height / 2, wide ? 880 : 540, boxH, 'center', THEME.bar).setStrokeStyle(4, won ? THEME.selected : THEME.red);
+    const title = text(this, width / 2, top + 50, won ? `🏆 ${STR.victory}` : `💥 ${STR.gameOver}`, 36).setOrigin(0.5);
+    body = fitText(text(this, colL, top + head, lines.join('\n'), 20, THEME.text).setOrigin(0.5, 0).setAlign('center').setLineSpacing(6), wide ? 400 : 500, 14);
     const again = button(this, width / 2 - 120, top + btnOff, 220, 50, STR.restart, () => this.scene.restart({ start: true }), THEME.green, 20);
     const change = button(this, width / 2 + 120, top + btnOff, 220, 50, STR.changeDifficulty, () => this.scene.restart({}), THEME.neutral, 20);
     this.endScreen = [dim, box, title, body, again.container, change.container];
+    if (wide) {
+      this.endScreen.push(text(this, colR, top + head, STR.damageRank, 20, THEME.textSoft));
+      mvp.forEach((m, i) => {
+        const y = top + head + 52 + i * 44;
+        const bar = this.add.graphics({ x: colR + 46, y });
+        bar.fillStyle(0xe8dccb).fillRoundedRect(0, 4, 330, 12, 6);
+        const fill = this.add.graphics({ x: colR + 46, y });
+        fill.fillStyle(i === 0 ? 0xffb020 : 0x5aa9e6).fillRoundedRect(0, 4, Math.max(12, 330 * (m.damage / mvp[0].damage)), 12, 6);
+        fill.scaleX = 0;
+        this.tweens.add({ targets: fill, scaleX: 1, delay: 250 + i * 110, duration: 450, ease: 'Quad.easeOut' });
+        const id = m.id as UnitId;
+        this.endScreen.push(
+          bar, fill, icon(this, colR + 20, y, id, this.sim.cfg.units[id].emoji, 38),
+          text(this, colR + 48, y - 18, `${i === 0 ? '👑 ' : ''}${STR.units[id].name}`, 16),
+          text(this, colR + 376, y - 18, `${shortNum(m.damage)} · ${Math.round(m.share * 100)}%`, 16, THEME.textSoft).setOrigin(1, 0),
+        );
+      });
+    }
+    if (won) {
+      for (let i = 0; i < 3; i++) {
+        const x = width / 2 + (i - 1) * 74, y = top + 112;
+        this.endScreen.push(text(this, x, y, '★', 58, '#e0d2bc').setOrigin(0.5));
+        if (i >= stars) continue;
+        const st = text(this, x, y, '★', 58, THEME.gold).setOrigin(0.5).setStroke('#ffffff', 6).setScale(2.4).setAlpha(0);
+        this.endScreen.push(st);
+        this.tweens.add({ targets: st, scale: 1, alpha: 1, delay: 500 + i * 380, duration: 240, ease: 'Quad.easeIn', onComplete: () => {
+          sfx.play('star', { pitch: 1 + i * 0.13 });
+          this.fx.glow(x, y, 90, 0xffd35a, 350, 0.9, 71);
+          this.fx.confetti(x, y, 14);
+        } });
+      }
+      for (const x of [140, width - 140]) this.fx.confetti(x, height - 40, 70);
+    }
     // 20웨이브를 이기면 그대로 무한 모드로 이어갈 수 있다
     if (canContinue) {
       const cont = button(this, width / 2, top + btnOff + 75, 460, 50, STR.continueEndless, () => this.continueEndless(), THEME.purple, 20);

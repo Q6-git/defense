@@ -47,6 +47,18 @@ export function saveBest(s: RunSetup, wave: number): boolean {
   return true;
 }
 
+/** 판의 ★ 평가 (0~3). 20웨이브를 이겼을 때만 남는다 */
+export function loadStars(s: RunSetup): number {
+  return Math.min(3, Math.max(0, Number(get(`stars.${s.map}.${s.difficulty}`)) || 0));
+}
+
+/** 더 높은 ★이면 저장하고 true를 돌려준다 */
+export function saveStars(s: RunSetup, stars: number): boolean {
+  if (stars <= loadStars(s)) return false;
+  set(`stars.${s.map}.${s.difficulty}`, String(stars));
+  return true;
+}
+
 export function loadSetup(): RunSetup {
   const d = get('difficulty');
   return {

@@ -21,7 +21,8 @@ export function defaultConfig(difficulty: DifficultyId = 'normal', endless = fal
     sellRate: 0.6,
     intermission: 8,
     earlyBonusPerSec: 4,
-    waveBonus: (w) => 30 + w * 6,
+    // 완벽 방어·콤보 보너스가 따로 붙는 만큼 기본 보너스는 낮다 (봇 평균 도달 웨이브가 보너스 없던 때와 비슷하게)
+    waveBonus: (w) => 22 + w * 6,
     critChance: 0.1,
     critMul: 2.5,
     enemyHpMul: d.hpMul,
@@ -35,5 +36,8 @@ export function defaultConfig(difficulty: DifficultyId = 'normal', endless = fal
     cards: CARDS,
     cardEvery: 3,
     cardSkipMoney: 50,
+    // 콤보·완벽 방어 보너스는 재미용이라 웨이브 보너스에 비해 작게 둔다
+    combo: { window: 2, every: 10, money: 2, maxTier: 5 },
+    perfect: { perStreak: 2, max: 5 },
   };
 }

@@ -9,11 +9,13 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { Game } from '../core/game';
 import type { Enemy, Grid, MapDef, Unit } from '../core/types';
+import { buildAmbient, type Ambient } from './ambient';
 import { face, group, at, plastic, rbox, cyl } from './kit';
 import { mergeModel } from './merge';
 import { MODELS } from './models';
 import { DECOR, OUTER } from './props';
 import { THEMES } from './themes';
+import { buildWater, type Water, type WaterCell } from './water';
 
 const W = 1280, H = 720;
 /** 맵 영역(가로 0~1040) 가운데에 보드가 오도록 화면 중심을 왼쪽으로 옮기는 양 */
@@ -109,6 +111,7 @@ export interface Mark {
 
 const STEP = 26; // 고지대 한 단 높이(px)
 const TILE_T = 24; // 타일 두께
+const BLOB_MAX = 700; // 발밑 그림자 최대 개수
 
 /** 칸(c, r)의 고지대 단수 */
 function levelAt(map: MapDef, c: number, r: number): number {
@@ -207,9 +210,9 @@ export class Board3D {
     sc.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
     sc.environmentIntensity = 0.35;
-    sc.add(new THREE.HemisphereLight(0xfff4e6, 0x6a5470, 0.7));
+    sc.add(new THREE.HemisphereLight(th.light.sky, th.light.ground, 0.8));
     const cx = g.x + (g.cols * S) / 2, cz = g.y + (g.rows * S) / 2;
-    const sun = new THREE.DirectionalLight(0xfff1dd, 2.6);
+    const sun = new THREE.DirectionalLight(th.light.sun, th.light.power);
     sun.position.set(cx - 520, 720, cz + 300);
     sun.target.position.set(cx, 0, cz);
     sun.castShadow = true;
@@ -266,9 +269,11 @@ export class Board3D {
     const tileGeo = new RoundedBoxGeometry(S * 0.92, TILE_T, S * 0.92, 3, 5);
     const light = plastic(th.tileA, 0.5), dark = plastic(th.tileB, 0.5);
     const side = plastic(th.hillSide, 0.6), hillA = plastic(th.hillA, 0.55), hillB = plastic(th.hillB, 0.55);
-    const water = new THREE.MeshStandardMaterial({ color: 0x3fa6d8, roughness: 0.1, metalness: 0.1, emissive: 0x1a5f80, emissiveIntensity: 0.25 });
     const trough = plastic(0xb5c7d3, 0.5);
-    const waterGeo = new THREE.BoxGeometry(S, 3, S), troughGeo = new THREE.BoxGeometry(S, 4, S);
+    const cells: WaterCell[] = [];
+    const flowAt = this.flowField(sim);
+    const isPath = (c: number, r: number) => c >= 0 && r >= 0 && c < g.cols && r < g.rows && this.pathCell(c, r);
+    const troughGeo = new THREE.BoxGeometry(S, 4, S);
     // 같은 모양·재질끼리 모아 인스턴싱으로 한 번에 그린다 (칸이 수백 개라 휴대폰에서도 가볍게)
     const batches = new Map<THREE.Material, { geo: THREE.BufferGeometry; at: THREE.Vector3[]; shadow: boolean }>();
     const put = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, shadow = true) => {
@@ -281,7 +286,8 @@ export class Board3D {
         const x = g.x + (c + 0.5) * S, z = g.y + (r + 0.5) * S;
         if (this.pathCell(c, r)) {
           put(troughGeo, trough, x, -16, z, false);
-          put(waterGeo, water, x, -12, z, false);
+          const f = flowAt(x, z);
+          cells.push({ x, z, fx: f.x, fz: f.y, edge: [+!isPath(c, r - 1), +!isPath(c + 1, r), +!isPath(c, r + 1), +!isPath(c - 1, r)] as WaterCell['edge'] });
           continue;
         }
         const lv = levelAt(this.map, c, r);
@@ -290,14 +296,31 @@ export class Board3D {
         put(tileGeo, topMat, x, -TILE_T / 2 + lv * STEP, z);
       }
     }
-    const m4 = new THREE.Matrix4();
+    const m4 = new THREE.Matrix4(), tint = new THREE.Color();
     for (const [mat, b] of batches) {
       const inst = new THREE.InstancedMesh(b.geo, mat, b.at.length);
-      b.at.forEach((v, i) => inst.setMatrixAt(i, m4.makeTranslation(v.x, v.y, v.z)));
+      b.at.forEach((v, i) => {
+        inst.setMatrixAt(i, m4.makeTranslation(v.x, v.y, v.z));
+        // 칸마다 밝기를 조금씩 달리해 찍어 낸 느낌을 던다 (자리로 정해져서 늘 같다)
+        const n = Math.sin(v.x * 12.9898 + v.z * 78.233) * 43758.5453;
+        inst.setColorAt(i, tint.setScalar(0.93 + 0.09 * (n - Math.floor(n))));
+      });
       inst.receiveShadow = true;
       inst.castShadow = b.shadow;
       sc.add(inst);
     }
+
+    this.water = buildWater(cells, S, -10.5, th.water[0], th.water[1]);
+    sc.add(this.water.mesh);
+    this.ambient = buildAmbient(th.ambient, { x: g.x - S, z: g.y - S, w: W + 2 * S, h: H + 2 * S });
+    sc.add(this.ambient.points);
+
+    // 캐릭터 발밑 그림자 (적 그림자를 끈 품질에서도 바닥에 붙어 보이게)
+    this.blobs = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: blobTexture(), transparent: true, depthWrite: false }), BLOB_MAX);
+    this.blobs.frustumCulled = false;
+    this.blobs.renderOrder = 1;
+    this.blobs.count = 0;
+    sc.add(this.blobs);
 
     // 배수구(길마다)와 콘센트
     for (const path of sim.paths) {
@@ -310,7 +333,11 @@ export class Board3D {
     // 콘센트는 끝 칸 옆(길이 끝나는 방향)에 세운다
     const before = sim.paths[0].pointAt(sim.paths[0].length - 10);
     const dx = Math.sign(end.x - before.x), dz = Math.sign(end.y - before.y);
-    sc.add(shadowed(at(outlet, end.x + dx * 56, 34, end.y + dz * 56)));
+    this.outletRest.set(end.x + dx * 56, 34, end.y + dz * 56);
+    outlet.position.copy(this.outletRest);
+    this.outlet = shadowed(outlet);
+    this.outletMat = (outlet.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial;
+    sc.add(outlet);
 
     // 칸 위 소품 (여러 칸짜리는 차지하는 칸 가운데에)
     for (const d of this.map.decor ?? []) {
@@ -325,6 +352,64 @@ export class Board3D {
       o.scale.multiplyScalar(S);
       sc.add(shadowed(at(o, g.x + c * S, -TILE_T, g.y + r * S, 0, ry, 0)));
     }
+  }
+
+  /** 칸 가운데에서 가장 가까운 길이 흐르는 방향. 모퉁이는 앞뒤를 섞어 비스듬히 */
+  private flowField(sim: Game): (x: number, z: number) => { x: number; y: number } {
+    const pts = sim.paths.flatMap((p) => Array.from({ length: Math.floor(p.length / 13) + 1 }, (_, i) => {
+      const d = i * 13;
+      const a = p.pointAt(Math.max(0, d - 16)), b = p.pointAt(Math.min(p.length, d + 16)), c = p.pointAt(d);
+      const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      return { x: c.x, y: c.y, fx: (b.x - a.x) / len, fy: (b.y - a.y) / len };
+    }));
+    return (x, z) => {
+      let best = pts[0], bd = Infinity;
+      for (const p of pts) {
+        const d = (p.x - x) ** 2 + (p.y - z) ** 2;
+        if (d < bd) [best, bd] = [p, d];
+      }
+      return { x: best.fx, y: best.fy };
+    };
+  }
+
+  private water?: Water;
+  private ambient?: Ambient;
+  private blobs?: THREE.InstancedMesh;
+  private outlet?: THREE.Object3D;
+  private outletMat?: THREE.MeshStandardMaterial;
+  private outletRest = new THREE.Vector3();
+  private hurtAt = -99;
+
+  /** 기지(콘센트)가 맞았다: 덜컹 흔들리고 붉어진다 */
+  hurt(t: number): void {
+    this.hurtAt = t;
+  }
+
+  /** 콘센트: 평소엔 숨쉬듯 까딱이고, 맞으면 흔들리고, 위험하면 붉게 깜빡인다 */
+  private animateOutlet(t: number, danger: boolean): void {
+    if (!this.outlet || !this.outletMat) return;
+    const k = Math.max(0, 1 - (t - this.hurtAt) / 0.5);
+    this.outlet.position.set(this.outletRest.x + Math.sin(t * 70) * 7 * k, this.outletRest.y + Math.sin(t * 2.2) * 1.5, this.outletRest.z);
+    this.outlet.rotation.z = Math.sin(t * 1.6) * 0.03 + Math.sin(t * 55) * 0.16 * k;
+    this.outlet.scale.setScalar(1 - 0.12 * k);
+    this.outletMat.emissive.set(0xff2a2a);
+    this.outletMat.emissiveIntensity = Math.max(k * 0.7, danger ? 0.18 + 0.18 * Math.sin(t * 6) : 0);
+  }
+
+  private setBlobs(sim: Game): void {
+    const b = this.blobs;
+    if (!b) return;
+    const m = new THREE.Matrix4();
+    let n = 0;
+    const put = (x: number, y: number, z: number, r: number) => {
+      if (n >= BLOB_MAX) return;
+      m.makeScale(r, 1, r * 0.8).setPosition(x, y, z);
+      b.setMatrixAt(n++, m);
+    };
+    for (const u of sim.units) put(u.x, this.heightAt(u.x, u.y) + 1, u.y, u.def.radius * 1.55);
+    for (const e of sim.enemies) if (!e.hidden) put(e.x, -9.5, e.y, e.def.radius * 1.5);
+    b.count = n;
+    b.instanceMatrix.needsUpdate = true;
   }
 
   // ───────── 캐릭터
@@ -531,6 +616,13 @@ export class Board3D {
       this.tintEnemy(a, e, fx.flash.has(e.uid));
     }
     this.prune(this.enemies, seen);
+    this.water?.tick(t);
+    if (this.ambient) {
+      this.ambient.points.visible = QUALITY.level < 2;
+      if (QUALITY.level < 2) this.ambient.tick(t);
+    }
+    this.setBlobs(sim);
+    this.animateOutlet(t, sim.hp > 0 && sim.hp < sim.cfg.startHp * 0.3);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -657,10 +749,24 @@ function sharedRenderer(): THREE.WebGLRenderer {
   r.shadowMap.enabled = true;
   r.shadowMap.type = THREE.PCFSoftShadowMap;
   r.toneMapping = THREE.ACESFilmicToneMapping;
-  r.toneMappingExposure = 0.85;
+  r.toneMappingExposure = 0.9;
   r.outputColorSpace = THREE.SRGBColorSpace;
   shared = r;
   return r;
+}
+
+/** 가운데가 진하고 가장자리로 사라지는 둥근 그림자 */
+function blobTexture(): THREE.Texture {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const c = cv.getContext('2d')!;
+  const g = c.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(40,22,46,0.5)');
+  g.addColorStop(0.55, 'rgba(40,22,46,0.3)');
+  g.addColorStop(1, 'rgba(40,22,46,0)');
+  c.fillStyle = g;
+  c.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(cv);
 }
 
 /** 뒤 배경 무늬: 벽돌 타일 / 정사각 타일 / 줄무늬 벽지 / 하늘과 구름 */
@@ -678,6 +784,12 @@ function wallTexture(w: { kind: 'brick' | 'square' | 'wallpaper' | 'sky'; fill: 
   if (w.kind === 'square') for (let r = 0; r < 4; r++) for (let c = 0; c < 8; c++) x.strokeRect(c * 64, r * 64, 64, 64);
   if (w.kind === 'wallpaper') for (let c = 0; c < 16; c += 2) x.fillRect(c * 32, 0, 32, 256);
   if (w.kind === 'sky') {
+    const sky = x.createLinearGradient(0, 0, 0, 256);
+    sky.addColorStop(0, '#6fbcf0');
+    sky.addColorStop(1, '#e8f7ff');
+    x.fillStyle = sky;
+    x.fillRect(0, 0, 512, 256);
+    x.fillStyle = w.line;
     // 뭉게구름 몇 개
     for (const [cx, cy, r] of [[80, 70, 26], [110, 60, 32], [140, 72, 24], [330, 110, 22], [360, 98, 30], [392, 112, 22]]) {
       x.beginPath();

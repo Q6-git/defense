@@ -24,6 +24,10 @@ export interface Track {
   kick: number[];
   snare: number[];
   hat: number[];
+  /** 길게 깔리는 화음 (마디마다) */
+  pad: Note[];
+  /** 가락에 붙는 화음 가락. 판이 뜨거워지면(intensity 2) 들어온다 */
+  harmony: Note[];
 }
 
 const NAMES: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
@@ -90,14 +94,39 @@ function bassline(chords: number[][], pattern: (number | null)[], octave: number
   return chords.flatMap((c, b) => pattern.flatMap((p, i) => (p === null ? [] : [{ step: b * 16 + i * 2, midi: c[0] + octave + p, len: 2 }])));
 }
 
+/** 마디마다 화음 전체를 길게 깐다 */
+function pads(chords: number[][]): Note[] {
+  return chords.flatMap((c, b) => c.map((midi) => ({ step: b * 16, midi: midi + (midi < 52 ? 12 : 0), len: 16 })));
+}
+
+/** 가락 아래로 가장 가까운 화음 음을 붙인다 (가락보다 3반음 이상 낮게) */
+function harmonize(lead: Note[], chords: number[][]): Note[] {
+  return lead.flatMap((n) => {
+    const tones = chords[Math.floor(n.step / 16)].flatMap((m) => [m - 12, m, m + 12, m + 24]);
+    const below = tones.filter((m) => m <= n.midi - 3 && m >= n.midi - 12);
+    return below.length ? [{ ...n, midi: Math.max(...below) }] : [];
+  });
+}
+
+/** 여덟 마디 드럼: 앞 일곱 마디는 같은 박자, 마지막 마디만 다르게 쳐서 다음으로 넘긴다 */
+const withFill = (bar: string, fill: string) => `${repeat(bar, 7)}|${fill}`;
+/** A(8마디) + B(8마디) */
+const ab = (a: string, b: string) => `${a}|${b}`;
+
 const repeat = (bar: string, n: number) => Array.from({ length: n }, () => bar).join('|');
 
 // ── 시작 화면: 느긋한 다장조
-const MENU_CHORDS = [chord('C4', 'M'), chord('A3', 'm'), chord('F3', 'M'), chord('G3', 'M'), chord('C4', 'M'), chord('A3', 'm'), chord('F3', 'M'), chord('G3', 'M')];
+const MENU_CHORDS = [chord('C4', 'M'), chord('A3', 'm'), chord('F3', 'M'), chord('G3', 'M'), chord('C4', 'M'), chord('A3', 'm'), chord('F3', 'M'), chord('G3', 'M'),
+  // B: 살짝 그리운 쪽으로
+  chord('F3', 'M'), chord('G3', 'M'), chord('E3', 'm'), chord('A3', 'm'), chord('D3', 'm'), chord('G3', 'M'), chord('C4', 'M'), chord('G3', 'M')];
 // ── 웨이브: 통통 튀는 가단조
-const WAVE_CHORDS = [chord('A3', 'm'), chord('F3', 'M'), chord('C4', 'M'), chord('G3', 'M'), chord('A3', 'm'), chord('F3', 'M'), chord('G3', 'M'), chord('E3', 'M')];
+const WAVE_CHORDS = [chord('A3', 'm'), chord('F3', 'M'), chord('C4', 'M'), chord('G3', 'M'), chord('A3', 'm'), chord('F3', 'M'), chord('G3', 'M'), chord('E3', 'M'),
+  // B: 밝게 치고 올라갔다가 돌아온다
+  chord('F3', 'M'), chord('G3', 'M'), chord('A3', 'm'), chord('C4', 'M'), chord('F3', 'M'), chord('G3', 'M'), chord('E3', 'M'), chord('E3', 'M')];
 // ── 보스(막힌 배수구 대왕): 몰아치는 라단조
-const BOSS_CHORDS = [chord('D3', 'm'), chord('D3', 'm'), chord('Bb2', 'M'), chord('A2', 'M'), chord('D3', 'm'), chord('D3', 'm'), chord('G3', 'm'), chord('A2', 'M')];
+const BOSS_CHORDS = [chord('D3', 'm'), chord('D3', 'm'), chord('Bb2', 'M'), chord('A2', 'M'), chord('D3', 'm'), chord('D3', 'm'), chord('G3', 'm'), chord('A2', 'M'),
+  // B: 반음씩 조여 온다
+  chord('Bb2', 'M'), chord('C3', 'M'), chord('D3', 'm'), chord('D3', 'm'), chord('G3', 'm'), chord('Bb2', 'M'), chord('A2', 'M'), chord('A2', 'M')];
 // ── 「L을 가져가!」: 약 올리는 바장조 춤곡. 150bpm이라 두 박(0.8초)이 이 보스의 춤 한 박자와 같다.
 //    가락은 아이들이 놀릴 때 부르는 솔-미-라-솔-미 음형(전래 놀림 가락)으로 지은 것
 const DANCER_CHORDS = [chord('F3', 'M'), chord('F3', 'M'), chord('Bb3', 'M'), chord('C4', 'M'), chord('F3', 'M'), chord('F3', 'M'), chord('Bb3', 'M'), chord('C4', 'M')];
@@ -105,45 +134,57 @@ const DANCER_CHORDS = [chord('F3', 'M'), chord('F3', 'M'), chord('Bb3', 'M'), ch
 export const TRACKS: Record<TrackId, Track> = {
   menu: {
     bpm: 92,
-    steps: 128,
+    steps: 256,
     leadWave: 'triangle',
     lead: parseLine(
       'E5 - G5 - C6 - G5 - | A5 - E5 - C5 - E5 - | F5 - A5 - C6 - A5 - | G5 - D5 - B4 - D5 - |'
-      + 'E5 G5 C6 - B5 - G5 - | A5 - C6 A5 E5 - - - | F5 A5 G5 F5 E5 - D5 - | D5 - G5 - B4 - . .',
+      + 'E5 G5 C6 - B5 - G5 - | A5 - C6 A5 E5 - - - | F5 A5 G5 F5 E5 - D5 - | D5 - G5 - B4 - . .|'
+      + 'A5 - - C6 A5 - F5 - | B5 - - D6 B5 - G5 - | G5 - - B5 G5 - E5 - | C6 - B5 A5 E5 - - - |'
+      + 'F5 - A5 - D6 - A5 - | G5 - B5 - D6 - B5 - | C6 - G5 - E5 - G5 - | D6 - B5 - G5 - . .',
     ),
     bass: bassline(MENU_CHORDS, [0, null, 7, null, 0, null, 7, null], -12),
     arp: arpeggio(MENU_CHORDS, [0, 1, 2, 1, 0, 1, 2, 1]),
-    kick: parseDrums(repeat('x.......x.......', 8)),
-    snare: [],
-    hat: parseDrums(repeat('..x...x...x...x.', 8)),
+    kick: parseDrums(repeat('x.......x.......', 16)),
+    snare: parseDrums(ab(repeat('................', 8), withFill('........x.......', '........x...x.x.'))),
+    hat: parseDrums(ab(repeat('..x...x...x...x.', 8), repeat('..x.x.x...x.x.x.', 8))),
+    pad: pads(MENU_CHORDS),
+    harmony: [],
   },
   wave: {
     bpm: 126,
-    steps: 128,
+    steps: 256,
     leadWave: 'square',
     lead: parseLine(
       'A4 C5 E5 C5 A4 C5 E5 - | F5 E5 C5 A4 C5 - A4 - | G4 C5 E5 C5 G5 - E5 - | D5 B4 G4 B4 D5 - - . |'
-      + 'A4 C5 E5 A5 G5 E5 C5 - | F5 A5 F5 C5 F5 - C5 - | G5 B5 G5 D5 G5 - D5 - | E5 - G#5 - B5 - E5 .',
+      + 'A4 C5 E5 A5 G5 E5 C5 - | F5 A5 F5 C5 F5 - C5 - | G5 B5 G5 D5 G5 - D5 - | E5 - G#5 - B5 - E5 .|'
+      + 'C6 - A5 F5 C5 F5 A5 - | D6 - B5 G5 D5 G5 B5 - | C6 B5 A5 E5 C5 E5 A5 - | G5 - E5 G5 C6 - - . |'
+      + 'A5 C6 A5 F5 A5 - F5 - | B5 D6 B5 G5 B5 - G5 - | G#5 B5 E6 B5 G#5 B5 E5 - | E6 - D6 B5 G#5 - E5 .',
     ),
     bass: bassline(WAVE_CHORDS, [0, 0, 12, 0, 0, 0, 12, 0], -12),
     arp: arpeggio(WAVE_CHORDS, [0, 2, 1, 2, 0, 2, 1, 2]),
-    kick: parseDrums(repeat('x...x...x...x...', 8)),
-    snare: parseDrums(repeat('....x.......x...', 8)),
-    hat: parseDrums(repeat('..x...x...x...x.', 8)),
+    kick: parseDrums(ab(withFill('x...x...x...x...', 'x...x...x.x.x...'), withFill('x..x..x.x...x...', 'x...x...x.x.x.x.'))),
+    snare: parseDrums(ab(withFill('....x.......x...', '....x.......x.xx'), withFill('....x.......x..x', '....x..x..x.xxxx'))),
+    hat: parseDrums(ab(repeat('..x...x...x...x.', 8), repeat('x.xxx.x.x.xxx.x.', 8))),
+    pad: pads(WAVE_CHORDS),
+    harmony: [],
   },
   boss: {
     bpm: 138,
-    steps: 128,
+    steps: 256,
     leadWave: 'sawtooth',
     lead: parseLine(
       'D5 - - F5 - - A5 - | D5 - - F5 - - E5 - | D5 - - F5 - - Bb5 - | A5 - - E5 - - C#5 - |'
-      + 'D5 F5 A5 D6 - - A5 - | D6 - C6 - A5 - F5 - | G5 - Bb5 - D6 - Bb5 - | A5 - E5 - C#5 - A4 .',
+      + 'D5 F5 A5 D6 - - A5 - | D6 - C6 - A5 - F5 - | G5 - Bb5 - D6 - Bb5 - | A5 - E5 - C#5 - A4 .|'
+      + 'D6 - Bb5 - F5 - Bb5 - | E6 - C6 - G5 - C6 - | F6 - - D6 - - A5 - | D6 - A5 - F5 - D5 - |'
+      + 'G5 Bb5 D6 Bb5 G5 Bb5 D6 - | F5 Bb5 D6 Bb5 F5 Bb5 D6 - | E5 A5 C#6 A5 E5 A5 C#6 - | E6 - C#6 - A5 - E5 .',
     ),
     bass: bassline(BOSS_CHORDS, [0, 0, 0, 0, 0, 0, 12, 0], -12),
     arp: arpeggio(BOSS_CHORDS, [0, 1, 2, 1, 0, 1, 2, 1]),
-    kick: parseDrums(repeat('x..x..x.x..x..x.', 8)),
-    snare: parseDrums(repeat('....x.......x..x', 8)),
-    hat: parseDrums(repeat('x.x.x.x.x.x.x.x.', 8)),
+    kick: parseDrums(ab(withFill('x..x..x.x..x..x.', 'x..x..x.x.x.x.x.'), withFill('x.x.x.x.x.x.x.x.', 'x...x...x.x.xxxx'))),
+    snare: parseDrums(ab(withFill('....x.......x..x', '....x..x..x.x.xx'), withFill('....x..x....x..x', '..x...x.xxxxxxxx'))),
+    hat: parseDrums(repeat('x.x.x.x.x.x.x.x.', 16)),
+    pad: pads(BOSS_CHORDS),
+    harmony: [],
   },
   dancer: {
     bpm: 150,
@@ -155,11 +196,19 @@ export const TRACKS: Record<TrackId, Track> = {
     ),
     bass: bassline(DANCER_CHORDS, [0, null, 12, null, 0, 0, 12, null], -12),
     arp: arpeggio(DANCER_CHORDS, [-1, 1, -1, 2, -1, 1, -1, 2]),
-    kick: parseDrums(repeat('x...x...x...x...', 8)),
-    snare: parseDrums(repeat('....x.......x...', 8)),
+    kick: parseDrums(withFill('x...x...x...x...', 'x...x...x.x.x.x.')),
+    snare: parseDrums(withFill('....x.......x...', '....x.......xxxx')),
     hat: parseDrums(repeat('x.x.x.x.x.x.x.x.', 8)),
+    pad: pads(DANCER_CHORDS),
+    harmony: [],
   },
 };
+
+const CHORDS: Record<TrackId, number[][]> = { menu: MENU_CHORDS, wave: WAVE_CHORDS, boss: BOSS_CHORDS, dancer: DANCER_CHORDS };
+for (const id of Object.keys(TRACKS) as TrackId[]) TRACKS[id].harmony = harmonize(TRACKS[id].lead, CHORDS[id]);
+
+/** 맵마다 웨이브 곡의 조를 바꿔 분위기를 다르게 한다 (반음 수) */
+export const MAP_KEY: Record<string, number> = { kitchen: 0, bathroom: 2, balcony: 3, laundry: -2, living: -4 };
 
 /** 한 칸(16분음표)의 길이(초) */
 export function stepSeconds(track: Track): number {

@@ -4,7 +4,7 @@ import { Game } from '../src/core/game';
 import type { UnitId } from '../src/core/types';
 
 function game() {
-  const g = new Game({ ...defaultConfig(), seed: 1, startMoney: 1e6, critChance: 0 });
+  const g = new Game({ ...defaultConfig(), seed: 1, startMoney: 1e6, critChance: 0, combo: undefined, perfect: undefined });
   g.apply({ type: 'startWave' });
   g.enemies = [];
   (g as unknown as { spawnQueue: unknown[] }).spawnQueue = [];

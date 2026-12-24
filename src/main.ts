@@ -13,6 +13,8 @@ void Promise.all([prepareSprites(), loadFontFor()]).then(([urls]) => {
     backgroundColor: '#3a3341',
     // 투명: 격자 맵은 뒤에 깐 3D 캔버스가 보이게 한다
     transparent: true,
+    // 큰 그림을 작게 그려도 거칠지 않게 (256·64처럼 2의 거듭제곱 크기에만 적용된다)
+    render: { mipmapFilter: 'LINEAR_MIPMAP_LINEAR' },
     scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH, width: 1280, height: 720 },
     scene: [GameScene],
   });

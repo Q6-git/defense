@@ -8,6 +8,9 @@ export class Fx {
   private sparks: Phaser.GameObjects.Particles.ParticleEmitter;
   private puffs: Phaser.GameObjects.Particles.ParticleEmitter;
   private flakes: Phaser.GameObjects.Particles.ParticleEmitter;
+  private drops: Phaser.GameObjects.Particles.ParticleEmitter;
+  private paper: Phaser.GameObjects.Particles.ParticleEmitter;
+  private flying = 0;
 
   constructor(private scene: Phaser.Scene) {
     makeTextures(scene);
@@ -23,6 +26,84 @@ export class Fx {
       emitting: false, lifespan: { min: 400, max: 650 }, speed: { min: 40, max: 120 },
       scale: { start: 0.8, end: 0.2 }, rotate: { start: 0, end: 180 }, angle: { min: 0, max: 360 }, alpha: { start: 1, end: 0 },
     }).setDepth(9);
+    // 터진 적의 방울: 솟았다가 떨어진다
+    this.drops = scene.add.particles(0, 0, 'fx_dot', {
+      emitting: false, lifespan: { min: 380, max: 620 }, speed: { min: 70, max: 210 }, angle: { min: 205, max: 335 },
+      gravityY: 620, scale: { start: 0.42, end: 0.1 }, alpha: { start: 1, end: 0.5 },
+    }).setDepth(8);
+    // 색종이 (승리, 완벽 방어)
+    this.paper = scene.add.particles(0, 0, 'fx_paper', {
+      emitting: false, lifespan: { min: 1400, max: 2600 }, speed: { min: 160, max: 520 }, angle: { min: 230, max: 310 },
+      gravityY: 420, rotate: { start: 0, end: 540 }, scaleX: { min: 0.6, max: 1.1 }, scaleY: { min: 0.5, max: 1 }, alpha: { start: 1, end: 0, ease: 'Expo.easeIn' },
+      tint: [0xff6b8a, 0xffc93a, 0x5cc46b, 0x5aa9e6, 0xa57be0, 0xffffff],
+    }).setDepth(72);
+  }
+
+  /** 빛 번짐: 색 있는 부드러운 빛이 잠깐 퍼진다 */
+  glow(x: number, y: number, r: number, color: number, ms = 180, alpha = 0.8, depth = 8): void {
+    const g = this.scene.add.image(x, y, 'fx_glow').setTint(color).setBlendMode(glowBlend(this.scene)).setDepth(depth).setAlpha(alpha).setDisplaySize(r * 2, r * 2);
+    const k = g.scaleX;
+    g.setScale(k * 0.6);
+    this.scene.tweens.add({ targets: g, scale: k, alpha: 0, duration: ms, ease: 'Quad.easeOut', onComplete: () => g.destroy() });
+  }
+
+  confetti(x: number, y: number, n = 60): void {
+    this.paper.explode(n, x, y);
+  }
+
+  /** 업그레이드: 발밑에서 솟는 빛기둥 */
+  pillar(x: number, y: number, color: number, big = false): void {
+    const w = big ? 84 : 56, h = big ? 230 : 140;
+    const p = this.scene.add.image(x, y + 14, 'fx_pillar').setOrigin(0.5, 1).setTint(color).setBlendMode(glowBlend(this.scene)).setDepth(7).setDisplaySize(w, h);
+    const sx = p.scaleX, sy = p.scaleY;
+    p.setScale(sx * 1.3, 0);
+    this.scene.tweens.chain({
+      targets: p,
+      tweens: [
+        { scaleY: sy, duration: 160, ease: 'Quad.easeOut' },
+        { scaleX: 0, alpha: 0, duration: big ? 520 : 340, ease: 'Quad.easeIn' },
+      ],
+      onComplete: () => p.destroy(),
+    });
+    this.sparks.setParticleTint(color);
+    this.sparks.explode(big ? 16 : 8, x, y - 14);
+  }
+
+  /** 번개: 지그재그로 꺾이는 빛 (매번 모양이 다르다) */
+  lightning(x1: number, y1: number, x2: number, y2: number, color: number): void {
+    const g = this.scene.add.graphics().setDepth(7).setBlendMode(glowBlend(this.scene));
+    const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+    const n = Math.max(3, Math.round(len / 16));
+    const pts = Array.from({ length: n + 1 }, (_, i) => {
+      const off = i === 0 || i === n ? 0 : (Math.random() - 0.5) * 16;
+      return new Phaser.Math.Vector2(x1 + ((x2 - x1) * i) / n - ((y2 - y1) / len) * off, y1 + ((y2 - y1) * i) / n + ((x2 - x1) / len) * off);
+    });
+    g.lineStyle(9, color, 0.25).strokePoints(pts);
+    g.lineStyle(4, color, 0.9).strokePoints(pts);
+    g.lineStyle(1.6, 0xffffff, 1).strokePoints(pts);
+    this.scene.tweens.add({ targets: g, alpha: 0, duration: 170, onComplete: () => g.destroy() });
+  }
+
+  /** 처치한 자리에서 돈 칸으로 날아가는 동전 (한꺼번에 많이 뜨지 않게 제한) */
+  coin(x: number, y: number, tx: number, ty: number, onArrive: () => void): void {
+    if (this.flying >= 10) return;
+    this.flying++;
+    const c = this.scene.add.image(x, y, 'fx_coin').setDepth(30).setScale(0.5);
+    const mx = x + (Math.random() - 0.5) * 90, my = y - 50 - Math.random() * 40;
+    const at = { t: 0 };
+    this.scene.tweens.add({
+      targets: at, t: 1, duration: 520 + Math.random() * 160, ease: 'Quad.easeIn',
+      onUpdate: () => {
+        const k = at.t, q = 1 - k;
+        c.setPosition(q * q * x + 2 * q * k * mx + k * k * tx, q * q * y + 2 * q * k * my + k * k * ty);
+        c.scaleX = 0.5 * Math.cos(k * 14);
+      },
+      onComplete: () => {
+        c.destroy();
+        this.flying--;
+        onArrive();
+      },
+    });
   }
 
   /** 맞은 곳: 별 모양 '팡'과 불꽃 입자 */
@@ -31,6 +112,7 @@ export class Fx {
     this.scene.tweens.add({ targets: star, scale: big ? 1.1 : 0.6, alpha: 0, angle: star.angle + 40, duration: big ? 260 : 160, ease: 'Quad.easeOut', onComplete: () => star.destroy() });
     this.sparks.setParticleTint(color);
     this.sparks.explode(big ? 8 : 3, x, y);
+    this.glow(x, y, big ? 46 : 24, color, big ? 220 : 130, 0.6);
   }
 
   /** 발사 순간 총구 쪽 하얀 섬광 */
@@ -71,6 +153,7 @@ export class Fx {
     s.tweens.add({ targets: outer, scale: 1, alpha: 0, duration: 300, ease: 'Quad.easeOut', onComplete: () => outer.destroy() });
     s.tweens.add({ targets: inner, scale: 1, alpha: 0, duration: 220, ease: 'Quad.easeOut', onComplete: () => inner.destroy() });
     s.tweens.add({ targets: ring, scale: rs * 1.25, alpha: 0, duration: 320, ease: 'Quad.easeOut', onComplete: () => ring.destroy() });
+    this.glow(x, y, r * 1.5, 0xff8a2a, 320, 0.9);
     this.puffs.explode(5, x, y);
     this.sparks.setParticleTint(0xffb02e);
     this.sparks.explode(10, x, y);
@@ -118,7 +201,10 @@ export class Fx {
   }
 
   /** 처치: 몸 색 불꽃 + 작은 고리 */
-  pop(x: number, y: number, color: number): void {
+  pop(x: number, y: number, color: number, big = false): void {
+    this.drops.setParticleTint(color);
+    this.drops.explode(big ? 14 : 6, x, y);
+    if (big) this.glow(x, y, 70, color, 260, 0.6);
     const ring = this.scene.add.image(x, y, 'fx_ring').setDepth(8).setScale(0.2).setTint(color);
     this.scene.tweens.add({ targets: ring, scale: 0.7, alpha: 0, duration: 260, onComplete: () => ring.destroy() });
     this.sparks.setParticleTint(color);
@@ -170,6 +256,29 @@ function makeTextures(scene: Phaser.Scene): void {
   g.lineStyle(10, 0xffffff, 1).strokeCircle(64, 64, 58);
   g.generateTexture('fx_ring', 128, 128);
   g.clear();
+  // 색종이, 동전
+  g.fillStyle(0xffffff).fillRoundedRect(0, 0, 14, 9, 2);
+  g.generateTexture('fx_paper', 14, 9);
+  g.clear();
+  g.fillStyle(0xc77f12).fillCircle(20, 21, 18);
+  g.fillStyle(0xffc93a).fillCircle(20, 19, 17);
+  g.fillStyle(0xffe58a).fillCircle(20, 19, 12);
+  g.fillStyle(0xf5a623).fillRoundedRect(17, 11, 6, 16, 3);
+  g.generateTexture('fx_coin', 40, 40);
+  g.clear();
+  softTexture(scene, 'fx_glow', 128, 128, (c) => {
+    const grad = c.createRadialGradient(64, 64, 0, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.35, 'rgba(255,255,255,0.45)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    return grad;
+  });
+  softTexture(scene, 'fx_pillar', 64, 128, (c) => {
+    const grad = c.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0, 'rgba(255,255,255,0)');
+    grad.addColorStop(1, 'rgba(255,255,255,0.85)');
+    return grad;
+  });
   // 눈송이
   g.lineStyle(3, 0xffffff, 1);
   for (let i = 0; i < 3; i++) {
@@ -178,4 +287,28 @@ function makeTextures(scene: Phaser.Scene): void {
   }
   g.generateTexture('fx_flake', 24, 24);
   g.destroy();
+}
+
+/** 부드러운 그러데이션 그림 (Graphics로는 못 그려서 캔버스로) */
+export function softTexture(scene: Phaser.Scene, key: string, w: number, h: number, paint: (c: CanvasRenderingContext2D) => CanvasGradient): void {
+  if (scene.textures.exists(key)) return;
+  const t = scene.textures.createCanvas(key, w, h);
+  if (!t) return;
+  t.context.fillStyle = paint(t.context);
+  t.context.fillRect(0, 0, w, h);
+  t.refresh();
+}
+
+/**
+ * 빛 더하기 합성. Phaser의 ADD는 투명한 캔버스에서 밑에 있던 반투명 그림을 지워 네모 자국이 남으므로
+ * 밑그림을 그대로 두고 더하기만 하는 방식을 따로 만든다.
+ */
+export function glowBlend(scene: Phaser.Scene): number {
+  const r = scene.game.renderer;
+  if (!(r instanceof Phaser.Renderer.WebGL.WebGLRenderer)) return Phaser.BlendModes.ADD;
+  const made = scene.registry.get('glowBlend') as number | undefined;
+  if (made !== undefined) return made;
+  const mode = r.addBlendMode([r.gl.ONE, r.gl.ONE], r.gl.FUNC_ADD);
+  scene.registry.set('glowBlend', mode);
+  return mode;
 }

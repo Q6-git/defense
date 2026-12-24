@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { sfx } from '../sfx';
 import { SPRITES } from '../sprites';
 
 /** 둥근 한글 글꼴 '주아'. 못 불러오면 시스템 글꼴로 대신 그린다 */
@@ -149,7 +150,9 @@ export function button(
     .on('pointerup', (_p: Phaser.Input.Pointer, _x: number, _y: number, ev: Phaser.Types.Input.EventData) => {
       ev.stopPropagation();
       press(false);
-      if (enabled) onClick();
+      if (!enabled) return;
+      sfx.play('click');
+      onClick();
     });
   return {
     container, bg, label,
