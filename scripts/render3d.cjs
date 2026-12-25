@@ -1,4 +1,4 @@
-// 3D 모델(scripts/art3d/models.ts)을 PNG로 렌더링해 public/sprites/ 에 저장한다.
+// 3D 모델(src/view3d/models.ts)을 PNG로 렌더링해 public/sprites/ 에 저장한다.
 // 사용법: npx vite --port 5199 & 띄운 뒤  node scripts/render3d.cjs [--out=폴더] [--set=samples]
 const { chromium } = require('playwright');
 const fs = require('fs');

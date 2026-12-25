@@ -1666,6 +1666,7 @@ export class GameScene extends Phaser.Scene {
         break;
       case 'waveCleared':
         this.run.cleared = ev.wave;
+        this.board?.cheer(this.clock);
         {
           // 판 보상: 웨이브마다 부품, 20웨이브를 깨면 보너스
           const gain = clearParts(ev.wave, this.sim.totalWaves, this.setup.difficulty);

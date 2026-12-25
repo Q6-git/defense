@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ANIM_COLS, ANIM_FRAME, MODEL_ANIMS } from '../../src/view3d/anims';
 import { KIT } from '../../src/view3d/kit';
-import { MODELS as GAME_MODELS } from '../../src/view3d/models';
+import { mergeModel } from '../../src/view3d/merge';
+import { MODELS as RAW_MODELS } from '../../src/view3d/models';
 import { DANCER_FRAMES } from './dancer-frames';
 import { GREASE_SAMPLES } from './grease-samples';
 import { SAMPLES } from './samples';
@@ -14,6 +15,9 @@ import { SIXSEVEN_FRAMES } from './sixseven-frames';
 
 // 그림은 크게 렌더링하므로 곡면을 가장 곱게
 KIT.detail = 1;
+
+// 게임과 똑같은 재질·외곽선으로 보이게 게임이 쓰는 합치기를 그대로 거친다
+const GAME_MODELS: typeof RAW_MODELS = Object.fromEntries(Object.entries(RAW_MODELS).map(([k, make]) => [k, () => mergeModel(k, make())]));
 
 // ?set=samples / grease / dancer / sixseven / fan / dish / misc 이면 디자인 후보·동작 프레임을 렌더링한다
 const SETS: Record<string, typeof GAME_MODELS> = { samples: SAMPLES, grease: GREASE_SAMPLES, dancer: DANCER_FRAMES, sixseven: SIXSEVEN_FRAMES, fan: FAN_SAMPLES, dish: DISH_SAMPLES, misc: MISC_SAMPLES };
@@ -28,12 +32,13 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserv
 renderer.setSize(SIZE, SIZE);
 renderer.setPixelRatio(1);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 0.82;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.6;
 scene.add(new THREE.HemisphereLight(0xffffff, 0xb59c8a, 1.2));
 const sun = new THREE.DirectionalLight(0xffffff, 1.6);
 sun.position.set(-2, 5, 4);
