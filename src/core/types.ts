@@ -61,6 +61,21 @@ export interface WaveModDef {
   rewardMul?: number;
 }
 
+/** 웨이브 선택 보상. card의 amount는 1이면 희귀 이상 카드, 2면 전설 한 장 포함 */
+export interface RouteReward {
+  kind: 'money' | 'card' | 'parts' | 'hp';
+  amount: number;
+}
+
+/** 웨이브 선택지: tier 0 평범, 1 도전(변칙이나 지원군 하나), 2 위험(둘 다) */
+export interface WaveRoute {
+  wave: number;
+  tier: 0 | 1 | 2;
+  mod: WaveModDef | null;
+  squad: { enemy: EnemyId; count: number } | null;
+  reward: RouteReward | null;
+}
+
 export interface Rect {
   x: number;
   y: number;
@@ -133,6 +148,8 @@ export interface Enemy {
   knocks: number;
   /** 얼었다 풀린 뒤 다시 얼지 않는 남은 시간 (얼어 있는 시간 포함). 냉풍 여러 대로 영원히 얼려 두지 못하게 한다 */
   freezeImmune: number;
+  /** 웨이브 선택으로 온 지원군: 잡아도 돈을 주지 않는다 (대가는 고른 보상) */
+  squad: boolean;
   /** 식기세척기에 젖어 있는 남은 시간 (합동기 감전) */
   wetTime: number;
   /** 합동기로 멈췄던 적이 다시 멈추지 않는 남은 시간 (멈춘 시간 포함) */

@@ -229,6 +229,7 @@ describe('보상 카드', () => {
     // 다음 카드 때는 다시 할 수 있다
     g.apply({ type: 'skipCard' });
     for (let i = 0; i < 3; i++) {
+      g.apply({ type: 'pickRoute', index: 0 });
       g.apply({ type: 'startWave' });
       clear(g);
     }

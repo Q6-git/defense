@@ -6,6 +6,7 @@ import { DIFFICULTIES } from './data/difficulty';
 import { ENEMIES } from './data/enemies';
 import { MAPS, type MapId } from './data/map';
 import { SYNERGIES } from './data/synergies';
+import { ROUTE_WAVES } from './data/routes';
 import { UNITS } from './data/units';
 import { endlessWave, WAVE_MODS, WAVES } from './data/waves';
 
@@ -36,6 +37,7 @@ export function defaultConfig(difficulty: DifficultyId = 'normal', endless = fal
     specialFrom: 10,
     cards: CARDS,
     synergies: SYNERGIES,
+    routeWaves: ROUTE_WAVES,
     cardEvery: 3,
     cardSkipMoney: 50,
     // 콤보·완벽 방어 보너스는 재미용이라 웨이브 보너스에 비해 작게 둔다
