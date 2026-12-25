@@ -89,7 +89,7 @@ export function saveProgress(p: Progress): void {
   set('progress', JSON.stringify(p));
 }
 
-// ── 덱 (한 판에 들고 가는 가전, 최대 6종)
+// ── 덱 (한 판에 들고 가는 가전, 최대 8종)
 export function loadDeck(): string[] | null {
   try {
     const v = JSON.parse(get('deck') ?? 'null') as unknown;

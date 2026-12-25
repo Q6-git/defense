@@ -1,5 +1,7 @@
 // 업적. 게임 엔진과 화면에 의존하지 않는 순수 로직이라 테스트할 수 있다.
 
+import { SYNERGIES } from './data/synergies';
+
 /** 한 판의 기록 */
 export interface RunStats {
   map: string;
@@ -39,6 +41,8 @@ export interface Progress {
   killsBy: Record<string, number>;
   /** 가전별 누적 설치 수 (가전 도감) */
   placedBy: Record<string, number>;
+  /** 발견한 합동기 */
+  synergies: string[];
   /** 가전별 강화 단계 (+0 ~ +10) */
   mastery: Record<string, number>;
   /** 가전별로 지금 단계에서 연달아 실패한 횟수 (다음 성공 확률을 올린다) */
@@ -48,7 +52,7 @@ export interface Progress {
 }
 
 export function emptyProgress(): Progress {
-  return { kills: 0, legends: [], branches: [], done: [], parts: 0, owned: [], pity: 0, sixseven: 0, seen: [], killsBy: {}, placedBy: {}, mastery: {}, masteryFail: {}, research: {} };
+  return { kills: 0, legends: [], branches: [], done: [], parts: 0, owned: [], pity: 0, sixseven: 0, seen: [], killsBy: {}, placedBy: {}, synergies: [], mastery: {}, masteryFail: {}, research: {} };
 }
 
 export interface AchievementDef {
@@ -59,6 +63,18 @@ export interface AchievementDef {
   check: (run: RunStats, p: Progress) => boolean;
   /** 누적형 업적의 진행도 (목록 화면에 표시) */
   progress?: (p: Progress) => [number, number];
+}
+
+/** 합동기 수와, 하나를 처음 발견할 때 받는 부품 */
+export const SYNERGY_COUNT = SYNERGIES.length;
+export const SYNERGY_PARTS = 10;
+
+/** 합동기를 기록한다. 처음 발견했으면 부품을 주고 true */
+export function discover(p: Progress, id: string): boolean {
+  if (p.synergies.includes(id)) return false;
+  p.synergies.push(id);
+  p.parts += SYNERGY_PARTS;
+  return true;
 }
 
 /** 정해진 20웨이브를 모두 깼는지 (무한 모드에서 20웨이브를 넘긴 것도 포함) */
@@ -88,6 +104,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   { id: 'legends_5', emoji: '🌟', reward: 100, check: (_r, p) => p.legends.length >= 5, progress: (p) => [Math.min(p.legends.length, 5), 5] },
   { id: 'sixseven', emoji: '🤷', reward: 67, check: (_r, p) => p.sixseven >= 67, progress: (p) => [Math.min(p.sixseven, 67), 67] },
   { id: 'branches_12', emoji: '🛤️', reward: 150, check: (_r, p) => p.branches.length >= 12, progress: (p) => [Math.min(p.branches.length, 12), 12] },
+  { id: 'synergies_all', emoji: '🤝', reward: 150, check: (_r, p) => p.synergies.length >= SYNERGY_COUNT, progress: (p) => [p.synergies.length, SYNERGY_COUNT] },
 ];
 
 /** 새로 달성한 업적을 찾아 기록하고(보상 포함) 그 목록을 돌려준다 */

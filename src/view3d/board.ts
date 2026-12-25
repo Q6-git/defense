@@ -10,7 +10,8 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import type { Game } from '../core/game';
 import type { Enemy, Grid, MapDef, Unit } from '../core/types';
 import { buildAmbient, type Ambient } from './ambient';
-import { face, group, at, plastic, rbox, cyl } from './kit';
+import { face, group, at, plastic, rbox, cyl, KIT } from './kit';
+import type { Rig } from './rig';
 import { mergeModel } from './merge';
 import { MODELS } from './models';
 import { DECOR, OUTER } from './props';
@@ -134,6 +135,12 @@ type Actor = {
   plug?: THREE.MeshStandardMaterial;
   /** 마지막으로 레벨이 오른 시각 */
   levelUpAt?: number;
+  /** 움직임 값과 외곽선(그림자도 겸한다) */
+  rig?: Rig;
+  lines: THREE.Mesh[];
+  /** 날개 회전 각도, 마지막으로 쏜 시각 */
+  spin: number;
+  shotAt: number;
   /** 다 쓴 모형을 다시 쓰려고 모아 두는 곳의 이름 */
   poolKey: string;
 };
@@ -427,6 +434,7 @@ export class Board3D {
       reuse.yaw = 0;
       reuse.lastX = reuse.lastY = NaN;
       reuse.levelUpAt = undefined;
+      reuse.shotAt = -99;
       delete reuse.obj.userData.tauntAt;
       return reuse;
     }
@@ -436,17 +444,24 @@ export class Board3D {
   private buildActor(key: string, radius: number, scale: number, lite: boolean, poolKey: string): Actor {
     let obj: THREE.Object3D;
     const mats: THREE.MeshStandardMaterial[] = [];
+    const lines: THREE.Mesh[] = [];
     let sprite = false;
     const build = lite ? undefined : MODELS[key];
     let base: number;
     if (build) {
       // 부품을 재질별로 합쳐 그리기 횟수를 줄인다 (적이 수백 마리인 후반 렉)
+      // 크게 보이는 보스는 곡면을 더 곱게
+      const normal = KIT.detail;
+      if (radius >= 30) KIT.detail = 0.85;
       obj = mergeModel(key, build());
+      KIT.detail = normal;
       base = radius * scale;
       obj.scale.setScalar(base);
       obj.traverse((m) => {
         if ((m as THREE.Mesh).isMesh) {
-          m.castShadow = true;
+          // 그림자는 온몸을 하나로 합친 외곽선 메시만 드리운다
+          m.castShadow = m.name === 'line';
+          if (m.name === 'line') lines.push(m as THREE.Mesh);
           const mat = (m as THREE.Mesh).material as THREE.MeshStandardMaterial;
           if (mat.isMeshStandardMaterial && !mats.includes(mat)) mats.push(mat);
         }
@@ -476,7 +491,7 @@ export class Board3D {
       m.material = mat;
       return mat;
     };
-    return { obj, mats, sprite, base, yaw: 0, lastX: NaN, lastY: NaN, led: own('plugLed'), plug: own('plugBody'), poolKey };
+    return { obj, mats, sprite, base, yaw: 0, lastX: NaN, lastY: NaN, led: own('plugLed'), plug: own('plugBody'), poolKey, rig: obj.userData.rig as Rig | undefined, lines, spin: 0, shotAt: -99 };
   }
 
   /** 화면 좌표 (h: 칸 높이 위로 더 올릴 양) */
@@ -541,6 +556,22 @@ export class Board3D {
   /** 가전이 쐈다: 그쪽으로 몸을 돌린다 */
   onShot(uid: number, to: { x: number; y: number }): void {
     this.aim.set(uid, to);
+    this.shots.add(uid);
+  }
+  private shots = new Set<number>();
+  private cheerAt = -99;
+
+  /** 웨이브를 막아 냈다: 가전들이 팔을 들고 폴짝폴짝 뛴다 */
+  cheer(t: number): void {
+    this.cheerAt = t;
+  }
+
+  /** 눈 깜빡임: 캐릭터마다 다른 때에 3~5초마다 한 번 (가끔 두 번 연달아) */
+  private blink(t: number, seed: number): number {
+    const period = 3 + (seed % 7) * 0.33;
+    const p = (t + seed * 1.37) % period;
+    const shut = (at: number) => Math.max(0, 1 - Math.abs(p - at) / 0.08);
+    return 1 - Math.min(1, Math.max(shut(0.1), seed % 3 === 0 ? shut(0.36) : 0));
   }
 
   /**
@@ -562,7 +593,22 @@ export class Board3D {
       // 레벨업 직후 0.6초: 위로 튀어 오른다
       const since = a.levelUpAt === undefined ? 9 : t - a.levelUpAt;
       const jump = since < 0.6 ? Math.sin((since / 0.6) * Math.PI) * 16 : 0;
-      a.obj.position.set(u.x, h + jump, u.y);
+      // 환호: 저마다 조금씩 엇갈려 1.4초 동안 뛴다
+      const joy = t - this.cheerAt - (u.uid % 5) * 0.06;
+      const cheering = joy > 0 && joy < 1.4;
+      a.obj.position.set(u.x, h + jump + (cheering ? Math.abs(Math.sin(joy * 6.7)) * 9 : 0), u.y);
+      if (this.shots.has(u.uid)) a.shotAt = t;
+      if (a.rig) {
+        const act = Math.max(0, 1 - (t - a.shotAt) / 0.28);
+        a.rig.uTime.value = t % 600;
+        a.rig.uEye.value = cheering ? 0.25 : this.blink(t, u.uid);
+        a.rig.uAct.value = Math.max(act * act, cheering || since < 0.6 ? 1 : 0);
+        // 가만히 있을 때도 팔을 살랑살랑
+        a.rig.uWalk.value = t * 2.2 + u.uid;
+        a.rig.uStride.value = 0.16;
+        a.spin = (a.spin + dt * (t - a.shotAt < 1.2 ? 15 : 3.5)) % (Math.PI * 2);
+        a.rig.uSpin.value = a.spin;
+      }
       if (a.led) {
         const lv = u.branch !== null ? 3 : Math.min(u.level, 2);
         a.led.color.set(LED_COLORS[lv]);
@@ -580,11 +626,13 @@ export class Board3D {
       const breathe = 0.03 * Math.sin(t * 3 + u.uid);
       const k = fx.levelScale(u) * appear * (fx.punch.get(u.uid) ?? 1);
       this.scaleActor(a, k * (1 - breathe), k * (1 + breathe));
+      // 각도를 줄여 몸을 화면 쪽으로 조금 튼다: 방향은 읽히면서 얼굴이 늘 보인다 (적도 마찬가지)
       const aim = this.aim.get(u.uid);
-      if (aim && !a.sprite) a.yaw = turn(a.yaw, Math.atan2(aim.x - u.x, aim.y - u.y), dt * 10);
+      if (aim && !a.sprite) a.yaw = turn(a.yaw, Math.atan2(aim.x - u.x, aim.y - u.y) * 0.5, dt * 10);
       a.obj.rotation.y = a.yaw;
     }
     this.prune(this.units, alive);
+    this.shots.clear();
 
     // 적: 통통 튀며 가는 방향을 보고, 맞으면 붉게
     const seen = new Set<number>();
@@ -602,10 +650,17 @@ export class Board3D {
       a.obj.position.set(e.x, -10 + hop * 6, e.y);
       const squash = e.stunTime > 0 ? 0 : (hop - 0.5) * 0.16;
       const k = fx.punch.get(e.uid) ?? 1;
+      if (a.rig) {
+        a.rig.uTime.value = (t + e.uid * 0.61) % 600;
+        // 맞으면 질끈, 멈췄을 땐 반쯤 감긴 눈
+        a.rig.uEye.value = fx.flash.has(e.uid) ? 0.2 : e.stunTime > 0 ? 0.45 : this.blink(t, e.uid);
+        a.rig.uWalk.value = t * 9 + e.uid;
+        a.rig.uStride.value = e.stunTime > 0 ? 0 : 0.7;
+      }
       this.scaleActor(a, k * (1 - squash), k * (1 + squash));
       if (!Number.isNaN(a.lastX) && Math.hypot(e.x - a.lastX, e.y - a.lastY) > 0.3) {
         if (a.sprite) (a.obj as THREE.Sprite).material.rotation = 0;
-        else a.yaw = turn(a.yaw, Math.atan2(e.x - a.lastX, e.y - a.lastY), dt * 12);
+        else a.yaw = turn(a.yaw, Math.atan2(e.x - a.lastX, e.y - a.lastY) * 0.6, dt * 12);
       }
       a.lastX = e.x;
       a.lastY = e.y;
@@ -629,9 +684,7 @@ export class Board3D {
   private setShadow(a: Actor, on: boolean): void {
     if (a.sprite || a.obj.userData.shadow === on) return;
     a.obj.userData.shadow = on;
-    a.obj.traverse((m) => {
-      if ((m as THREE.Mesh).isMesh) m.castShadow = on;
-    });
+    for (const m of a.lines) m.castShadow = on;
   }
 
   /** 최근 프레임 간격(ms)을 보고, 3초 동안 평균 40fps가 안 되면 품질을 한 단계 낮춘다 */
@@ -679,6 +732,7 @@ export class Board3D {
       m.opacity = alpha;
       return;
     }
+    for (const m of a.lines) m.visible = alpha === 1;
     for (const m of a.mats) {
       if (!m.userData.keepEmissive) {
         m.emissive.set(color);

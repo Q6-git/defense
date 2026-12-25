@@ -133,6 +133,10 @@ export interface Enemy {
   knocks: number;
   /** 얼었다 풀린 뒤 다시 얼지 않는 남은 시간 (얼어 있는 시간 포함). 냉풍 여러 대로 영원히 얼려 두지 못하게 한다 */
   freezeImmune: number;
+  /** 식기세척기에 젖어 있는 남은 시간 (합동기 감전) */
+  wetTime: number;
+  /** 합동기로 멈췄던 적이 다시 멈추지 않는 남은 시간 (멈춘 시간 포함) */
+  synImmune: number;
   /** 불붙은 상태: 초당 피해와 남은 시간 */
   burnDps: number;
   burnTime: number;
@@ -264,6 +268,17 @@ export interface UnitDef {
   branches?: [UnitBranch, UnitBranch];
 }
 
+export type SynergyId =
+  | 'blast' | 'smart' | 'whirl' | 'coins' | 'firestorm' | 'shatter' | 'shock' | 'icewater' | 'wireless' | 'paralyze';
+
+/** 합동기: 두 가전이 옆 칸에 있으면 켜지는 효과. 수치는 src/data/synergies.ts의 SYN */
+export interface SynergyDef {
+  id: SynergyId;
+  emoji: string;
+  color: number;
+  units: [UnitId, UnitId];
+}
+
 export interface Unit {
   uid: number;
   def: UnitDef;
@@ -288,6 +303,10 @@ export interface Unit {
   /** 약이 올라(「L을 가져가!」의 L 포즈) 공격이 느려지는 남은 시간과 느려지는 정도 */
   tauntTime: number;
   tauntSlow: number;
+  /** 지금 켜진 합동기 (옆 칸의 짝이 바뀔 때만 다시 계산한다) */
+  synergies: SynergyId[];
+  /** 폭발 토스트: 지금까지 쏜 횟수 */
+  shots: number;
   /** 이번 판에 준 피해와 처치 수 (정보 창 표시용) */
   dealt: number;
   kills: number;

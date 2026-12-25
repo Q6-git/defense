@@ -99,6 +99,8 @@ function bestSpot(g: Game, id: UnitId): { x: number; y: number } | null {
       let score = cover;
       if (def.kind === 'buff') score = g.units.filter((u) => u.def.kind !== 'income' && Math.hypot(u.x - x, u.y - y) <= range).length * 100 + cover;
       if (def.kind === 'income') score = -cover;
+      // 길을 덮는 양의 25%까지 손해 보더라도 아직 안 켜진 합동기를 잇는다
+      if (SEEK_SYN && g.synergiesAt(id, x, y).some((s) => !s.unit.synergies.includes(s.def.id))) score += Math.max(8, Math.abs(score) * 0.25);
       if (score > bestScore) {
         bestScore = score;
         best = { x, y };
@@ -113,6 +115,11 @@ const VERBOSE = process.argv.includes('-v');
 const NO_CARDS = process.argv.includes('--nocards');
 /** --nobonus: 콤보·완벽 방어 보너스 없이 */
 const NO_BONUS = process.argv.includes('--nobonus');
+/** --nosyn: 합동기 없이. --syn: 합동기가 새로 켜지는 자리를 일부러 고른다 (--stat에서 자리 고르기도 자동으로 바뀐다) */
+const NO_SYN = process.argv.includes('--nosyn');
+const SEEK_SYN = process.argv.includes('--syn');
+/** --auto: 계획의 좌표 대신 자리를 자동으로 고른다 (--syn과 비교할 기준) */
+const AUTO = SEEK_SYN || process.argv.includes('--auto');
 const SEED = Number(process.argv.find((x) => x.startsWith('--seed='))?.slice(7) ?? 42);
 
 function run(
@@ -121,6 +128,7 @@ function run(
 ): { wave: number; hp: number; won: boolean } {
   const cfg = defaultConfig(diff, endless, map);
   if (NO_CARDS) cfg.cards = [];
+  if (NO_SYN) cfg.synergies = [];
   if (NO_BONUS) cfg.combo = cfg.perfect = undefined;
   const g = new Game({ ...cfg, seed });
   let lastWave = 0;
@@ -217,7 +225,7 @@ if (process.argv.includes('--endless')) {
       console.log(`[무한 ${diff}] ${flip}만 B → 웨이브 ${r.wave}`);
       continue;
     }
-    const auto = process.argv.includes('--mix');
+    const auto = process.argv.includes('--mix') || AUTO;
     const a = run(diff, smart, true, true, true, () => 0, true, 'kitchen', auto);
     const b = run(diff, smart, true, true, true, () => 1, true, 'kitchen', auto);
     console.log(`[무한 ${diff}] 모두 A → 웨이브 ${a.wave}   모두 B → 웨이브 ${b.wave}`);
@@ -243,7 +251,7 @@ const STAT = Number(process.argv.find((x) => x.startsWith('--stat='))?.slice(7) 
 if (STAT) {
   for (const diff of (only ? [only] : ['normal', 'hard', 'hell']) as DifficultyId[]) {
     for (const [name, skills] of [['스킬+갈림길', true], ['스킬 없음', false]] as const) {
-      const rs = Array.from({ length: STAT }, (_, i) => run(diff, smart, true, true, skills, () => 0, false, 'kitchen', false, 1000 + i));
+      const rs = Array.from({ length: STAT }, (_, i) => run(diff, smart, true, true, skills, () => 0, false, 'kitchen', AUTO, 1000 + i));
       const wave = rs.reduce((a, r) => a + r.wave, 0) / STAT;
       console.log(`[평균 ${diff}] ${name.padEnd(8)} 승률 ${Math.round((100 * rs.filter((r) => r.won).length) / STAT)}%  평균 웨이브 ${wave.toFixed(1)}`);
     }

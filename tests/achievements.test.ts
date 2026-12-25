@@ -47,7 +47,7 @@ describe('업적', () => {
     expect(p.parts).toBe(50);
   });
 
-  it('업적은 17개이고 id가 겹치지 않는다', () => {
-    expect(new Set(ACHIEVEMENTS.map((a) => a.id)).size).toBe(17);
+  it('업적은 18개이고 id가 겹치지 않는다', () => {
+    expect(new Set(ACHIEVEMENTS.map((a) => a.id)).size).toBe(18);
   });
 });
