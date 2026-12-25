@@ -2,14 +2,15 @@ import Phaser from 'phaser';
 import { defaultConfig } from '../config';
 import { Game, MASTERY, type GameEvent } from '../core/game';
 import { applyMeta, buyResearch, DECK, deckSize, enhance, enhanceChance, enhanceCost, enhanceKinds, ENHANCE_GREAT, ENHANCE_PITY, masteryLevel, masteryTier, META, RESEARCH, researchCost, researchLevel } from '../meta';
-import { TARGET_MODES, type AbilityId, type DifficultyId, type Enemy, type EnemyId, type Unit, type UnitId, type UnitLevel } from '../core/types';
+import { TARGET_MODES, type AbilityId, type DifficultyId, type Enemy, type EnemyId, type SynergyDef, type SynergyId, type Unit, type UnitId, type UnitLevel } from '../core/types';
 import { ABILITY_ORDER } from '../data/abilities';
 import { DIFFICULTIES, DIFFICULTY_ORDER } from '../data/difficulty';
 import { MAP_ORDER, type MapId } from '../data/map';
 import { GACHA_UNITS, UNIT_ORDER } from '../data/units';
 import { clearParts, GACHA, GACHA_POOL, pull, type PullResult } from '../gacha';
 import { sfx, VOLUME_STEPS, type Channel, type SoundId } from '../sfx';
-import { ACHIEVEMENTS, evaluate, type Progress, type RunStats } from '../achievements';
+import { deckSynergies, SYNERGIES } from '../data/synergies';
+import { ACHIEVEMENTS, discover, evaluate, SYNERGY_PARTS, type Progress, type RunStats } from '../achievements';
 import { loadBest, loadDeck, loadName, loadProgress, loadRanking, loadSetup, loadStars, saveStars, saveBest, saveDeck, saveName, saveProgress, saveRanking, saveSetup, type RunSetup } from '../storage';
 import { addRank, cleanName, randomName, rankList, topUnits, type RankEntry } from '../ranking';
 import { fetchOnline, onlineEnabled, renameOnline, submitOnline } from '../online/ranking';
@@ -38,7 +39,7 @@ const PROJECTILE_SPEED = 1400;
 const FX_PER_FRAME = 24;
 const TEXT_PER_FRAME = 3;
 /** 한도에 걸리면 건너뛰는 겉모습 이벤트 */
-const COSMETIC = new Set<GameEvent['type']>(['shot', 'blast', 'pulse', 'shieldHit', 'bolt', 'heal']);
+const COSMETIC = new Set<GameEvent['type']>(['shot', 'blast', 'pulse', 'shieldHit', 'bolt', 'heal', 'synergyHit']);
 const PROJECTILE: Partial<Record<UnitId, { key: string; emoji: string }>> = {
   toaster: { key: 'proj_toast', emoji: '🍞' },
   microwave: { key: 'proj_fire', emoji: '🔥' },
@@ -124,6 +125,8 @@ export class GameScene extends Phaser.Scene {
   private runParts = 0;
   /** 설치 미리보기로 반투명하게 보여 주는 가전 그림 */
   private ghostIcon: { id: UnitId; icon: Icon } | null = null;
+  /** 설치 미리보기 위에 뜨는 합동기 이름 */
+  private synTag!: Phaser.GameObjects.Text;
   /** 순간 크기 변화(반동·피격·업그레이드). 1이 기본이고 매 프레임 1로 돌아간다. 유닛·적 uid는 겹치지 않는다 */
   private punch = new Map<number, number>();
   /** 가전이 설치된 시각 (튀어나오는 연출) */
@@ -168,7 +171,7 @@ export class GameScene extends Phaser.Scene {
   private pickerLayer?: Phaser.GameObjects.Container;
   private speed = 1;
   private shopBtns: { id: UnitId; btn: Button }[] = [];
-  /** 상점 버튼 글씨 크기 (7칸이면 작게) */
+  /** 상점 버튼 글씨 크기 (7칸부터 작게) */
   private shopFont = 14;
   private abilityBtns: AbilityButton[] = [];
   private toast!: Phaser.GameObjects.Text;
@@ -273,6 +276,7 @@ export class GameScene extends Phaser.Scene {
     this.overlay = this.add.graphics().setDepth(5);
     this.fx = new Fx(this);
     this.ghostIcon = null;
+    this.synTag = text(this, 0, 0, '', 17, '#ffffff').setOrigin(0.5, 1).setAlign('center').setStroke('#7a2a6a', 5).setDepth(12).setVisible(false);
     this.chipG = this.add.graphics().setDepth(2.5);
     const chip = (x: number, w: number) => {
       new RoundBox(this, x, 10, w, 36, THEME.white, 18, 0, 'topleft').setStrokeStyle(2, THEME.cardLine);
@@ -298,6 +302,7 @@ export class GameScene extends Phaser.Scene {
     };
     this.popups = [];
     this.popupOn = false;
+    this.synQueue = [];
     this.weighHints = 0;
     this.pauseBtn = button(this, 772, 28, 48, 40, '⏸️', () => this.setPaused(true), THEME.neutral, 18);
     this.muteBtn = button(this, 828, 28, 48, 40, sfx.muted ? '🔇' : '🔊', () => this.muteBtn.setText(sfx.toggleMute() ? '🔇' : '🔊'), THEME.neutral, 18);
@@ -699,7 +704,7 @@ export class GameScene extends Phaser.Scene {
     sfx.play(id, { ...opts, pan: (x / PANEL_X) * 2 - 1 });
   }
 
-  /** 단축키: 1~7 가전, Q/E 스킬, U 업그레이드, Space 웨이브, F 배속. 카드 화면에서는 숫자로 고른다 */
+  /** 단축키: 1~8 가전, Q/E 스킬, U 업그레이드, Space 웨이브, F 배속. 카드 화면에서는 숫자로 고른다 */
   private onHotkey(ev: KeyboardEvent): void {
     if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (this.pauseLayer || this.introLayer || this.picking || this.sim.finished) return;
@@ -776,7 +781,7 @@ export class GameScene extends Phaser.Scene {
 
   private buildShop(): void {
     text(this, PANEL_X + 16, 66, STR.shop, 16, THEME.textSoft);
-    // 6칸까지는 2열 3줄, 7칸이면 버튼을 낮게 해서 4줄 (스킬 버튼과 정보 창 자리는 그대로)
+    // 6칸까지는 2열 3줄, 7~8칸이면 버튼을 낮게 해서 4줄 (스킬 버튼과 정보 창 자리는 그대로)
     const compact = this.deck.length > 6;
     const h = compact ? 52 : 68;
     const font = compact ? 13 : 14;
@@ -1012,6 +1017,8 @@ export class GameScene extends Phaser.Scene {
       if (r > 0) drawRange(g, sel.x, sel.y, r, 0x3d8fd6, t);
     }
 
+    // 합동기로 이어진 가전 사이의 선
+    for (const l of gm.links) g.lineStyle(5, l.def.color, 0.6 + 0.3 * Math.sin(t * 5)).lineBetween(l.a.x, l.a.y, l.b.x, l.b.y);
     // 유닛
     const overload = gm.overloadTime > 0;
     this.syncUnits();
@@ -1170,7 +1177,20 @@ export class GameScene extends Phaser.Scene {
       if (e.hackMul > 1) ring(e.x, e.y, e.def.radius + 6, 0x5fff9f, 0.5 + 0.5 * Math.sin(t * 25), 2);
       if (e.shield > 0) ring(e.x, e.y, e.def.radius + 6, 0x4f8fd0, 0.9, 3);
     }
+    // 합동기로 이어진 가전 사이: 바닥에 흐르는 빛 구슬
+    const flow = (a: { x: number; y: number }, c: { x: number; y: number }, color: number, alpha: number) => {
+      for (let i = 0; i < 5; i++) {
+        const k = (i / 5 + t * 0.35) % 1;
+        disc(a.x + (c.x - a.x) * k, a.y + (c.y - a.y) * k, 6.5, color, alpha * Math.min(1, Math.sin(k * Math.PI) * 1.6));
+      }
+    };
+    for (const l of gm.links) flow(l.a, l.b, l.def.color, 0.95);
     // 설치 / 조준 미리보기
+    if (this.placing) {
+      // 짝이 되는 가전을 먼저 비춰 주고, 옆 칸에 대면 이어진 모습을 보여 준다
+      for (const u of gm.units) if (this.isPartner(this.placing, u.def.id)) ring(u.x, u.y, u.def.radius + 9, 0xff8ad0, 0.55 + 0.35 * Math.sin(t * 5), 3);
+      if (this.ghost) for (const s of gm.synergiesAt(this.placing, this.ghost.x, this.ghost.y)) flow(s.unit, this.ghost, s.def.color, 1);
+    }
     if (this.placing && this.ghost) {
       const ok = gm.canPlace(this.placing, this.ghost.x, this.ghost.y) === null;
       const color = ok ? 0x3fae55 : 0xe5484d;
@@ -1232,6 +1252,17 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /** 두 가전이 합동기 짝인지 */
+  private isPartner(a: UnitId, b: UnitId): boolean {
+    return (this.sim.cfg.synergies ?? []).some((s) => s.units.includes(a) && s.units.includes(b) && a !== b);
+  }
+
+  /** 합동기 이름. 아직 발견 못 했으면 ❓ */
+  private synergyName(id: SynergyId): string {
+    const emoji = SYNERGIES.find((s) => s.id === id)?.emoji ?? '';
+    return this.progress.synergies.includes(id) ? `${emoji} ${STR.synergy.list[id].name}` : `❓ ${STR.synergy.label}`;
+  }
+
   private bossTrail = { uid: 0, v: 1 };
   /** 보스 체력바와 설치·조준 미리보기 */
   private renderOverlay(): void {
@@ -1281,7 +1312,12 @@ export class GameScene extends Phaser.Scene {
       }
       const at = this.board ? this.sp(this.ghost.x, this.ghost.y) : this.ghost;
       this.ghostIcon.icon.setPosition(at.x, at.y);
+      // 여기 놓으면 켜질 합동기 이름
+      const names = [...new Set(gm.synergiesAt(this.placing, this.ghost.x, this.ghost.y).map((s) => s.def.id))].map((id) => this.synergyName(id)).join('\n');
+      if (this.synTag.text !== names) this.synTag.setText(names);
+      this.synTag.setPosition(at.x, at.y - 74).setVisible(names !== '');
     } else if (this.ghostIcon) {
+      this.synTag.setVisible(false);
       this.ghostIcon.icon.destroy();
       this.ghostIcon = null;
     }
@@ -1421,6 +1457,7 @@ export class GameScene extends Phaser.Scene {
       if (lv.shred) lines.push(`${s.shred} ${lv.shred}`);
       if (lv.globalSlow) lines.push(`${s.globalSlow} ${to(lv.globalSlow, nx?.globalSlow, pct)}`);
       if (lv.globalVuln) lines.push(`${s.globalVuln} ${to(lv.globalVuln, nx?.globalVuln, (v) => `+${pct(v)}`)}`);
+      for (const syn of u?.synergies ?? []) lines.push(`🤝 ${this.synergyName(syn)}`);
       if (u && u.dealt > 0) lines.push(STR.dealt(shortNum(u.dealt), u.kills));
     }
     // 줄이 많으면(갈래 설명 + 지원 수치) 아래 버튼을 가리지 않게 글씨를 줄인다
@@ -1702,6 +1739,17 @@ export class GameScene extends Phaser.Scene {
       case 'chain':
         this.fx.impact(ev.x, ev.y, 0xff8a2a, true);
         break;
+      case 'synergy':
+        this.synergyFx(ev);
+        break;
+      case 'synergyHit': {
+        const color = SYNERGIES.find((s) => s.id === ev.id)?.color ?? 0xffffff;
+        this.fx.glow(ev.x, ev.y, ev.r, color, 220, 0.7);
+        this.fx.impact(ev.x, ev.y, color, ev.id !== 'firestorm');
+        if (ev.id === 'blast') this.snd('blast', ev.x, { vol: 0.45, pitch: 1.4 });
+        if (ev.id === 'shatter') this.snd('shatter', ev.x, { vol: 0.6 });
+        break;
+      }
       case 'blocked':
         this.floatText(ev.x, ev.y, STR.blocked, THEME.pink, 22);
         sfx.play('clear');
@@ -1717,6 +1765,49 @@ export class GameScene extends Phaser.Scene {
         break;
     }
   }
+
+  /** 합동기가 켜진 순간: 두 가전이 튀어 오르고 빛줄기가 이어진다. 처음 발견했으면 크게 알린다 */
+  private synergyFx(ev: Extract<GameEvent, { type: 'synergy' }>): void {
+    const def = SYNERGIES.find((s) => s.id === ev.id);
+    if (!def) return;
+    const fresh = discover(this.progress, ev.id);
+    const pair = [ev.a, ev.b].map((uid) => this.sim.findUnit(uid)).filter((u): u is Unit => !!u);
+    const at = pair.map((u) => this.sp(u.x, u.y, 20));
+    if (at.length === 2) this.fx.lightning(at[0].x, at[0].y, at[1].x, at[1].y, def.color);
+    pair.forEach((u, i) => {
+      this.board?.levelUp(u.uid, this.clock);
+      this.fx.glow(at[i].x, at[i].y, 60, def.color, 420, 0.9);
+    });
+    this.floatText(ev.x, ev.y - 34, this.synergyName(ev.id), '#ff8ad0', 20);
+    if (!fresh) return void sfx.play('perfect');
+    this.checkAchievements();
+    sfx.play('evolve');
+    this.synQueue.push(def);
+    if (this.synQueue.length === 1) this.synergyCard(def);
+  }
+
+  /** 첫 발견 알림: 맵 아래쪽에 두 가전 그림, 이름, 효과. 게임은 멈추지 않는다 */
+  private synergyCard(def: SynergyDef): void {
+    const info = STR.synergy.list[def.id];
+    const g = new RoundBox(this, 0, 0, 620, 104, THEME.bar, 18, 0, 'center').setStrokeStyle(4, def.color);
+    const pics = def.units.map((u, i) => icon(this, -258 + i * 74, 0, u, this.sim.cfg.units[u].emoji, 68));
+    const head = fitText(text(this, -138, -32, `🤝 ${STR.synergy.found}  ${STR.synergy.parts(SYNERGY_PARTS)}🔩`, 15, THEME.gold).setOrigin(0, 0.5), 430);
+    const name = fitText(text(this, -138, -7, `${def.emoji} ${info.name}`, 24).setOrigin(0, 0.5), 430);
+    const desc = text(this, -138, 11, info.desc, 15, THEME.text).setWordWrapWidth(430, true);
+    const c = this.add.container(520, 780, [g, ...pics, head, name, desc]).setDepth(46);
+    this.tweens.chain({
+      targets: c,
+      tweens: [{ y: 616, duration: 320, ease: 'Back.easeOut' }, { y: 616, duration: 3800 }, { y: 790, duration: 240, ease: 'Quad.easeIn' }],
+      onComplete: () => {
+        c.destroy();
+        this.synQueue.shift();
+        if (this.synQueue.length) this.synergyCard(this.synQueue[0]);
+      },
+    });
+  }
+
+  /** 차례를 기다리는 첫 발견 알림 (맨 앞이 지금 보이는 것) */
+  private synQueue: SynergyDef[] = [];
 
   /** 발사한 가전이 움찔하는 반동 */
   private recoil(uid: number): void {
@@ -1919,7 +2010,7 @@ export class GameScene extends Phaser.Scene {
     this.tweens.add({ targets: f, alpha: 0, duration: ms, onComplete: () => f.destroy() });
   }
 
-  /** 덱 편성 화면: 가진 가전 중 최대 6종(지옥을 깨면 7종)을 고른다 */
+  /** 덱 편성 화면: 가진 가전 중 최대 7종(지옥을 깨면 8종)을 고른다 */
   /**
    * 시작 화면 위에 뜨는 창(도감·업적·덱·뽑기). 창이 열려 있는 동안 아래 시작 화면 버튼은 눌리지 않게 막는다.
    * (Phaser는 마지막 렌더 순서로 맨 위 물체를 고르는데, 그리는 도중에 누르면 아래 버튼이 눌릴 수 있다)
@@ -1961,11 +2052,13 @@ export class GameScene extends Phaser.Scene {
     const box = card(this, width / 2, height / 2, 800, meta ? 620 : 520, 'center', THEME.bar);
     const title = text(this, width / 2 - 370, top, STR.deckTitle, 30).setOrigin(0, 0.5);
     const parts = text(this, width / 2 + 230, top, meta ? STR.gachaParts(p.parts) : '', 18, THEME.gold).setOrigin(1, 0.5);
-    // 아직 6칸이면 지옥을 깨면 7칸이 된다는 것도 알려 준다
+    // 아직 7칸이면 지옥을 깨면 8칸이 된다는 것도 알려 준다
     const size = deckSize(p);
     const hint = fitText(text(this, width / 2, top + (meta ? 44 : 48), `${STR.deckHint(this.deck.length, size)}${size < DECK.hell ? `   ${STR.deckMoreSlot(DECK.hell)}` : ''}`, 18, THEME.textSoft).setOrigin(0.5), 760);
     const note = fitText(text(this, width / 2, 154, meta ? STR.enhanceHint(Math.round(MASTERY.power * 100), Math.round(MASTERY.support * 100)) : '', 14, THEME.textSoft).setOrigin(0.5), 760);
-    const warn = text(this, width / 2, meta ? 648 : 560, '', 17, THEME.danger).setOrigin(0.5);
+    // 평소에는 이 덱으로 낼 수 있는 합동기 수, 잘못 누르면 경고
+    const warn = fitText(text(this, width / 2, meta ? 648 : 560, STR.synergy.deck(deckSynergies(this.deck).length), 17, THEME.text).setOrigin(0.5), 760);
+    const fail = (s: string) => void warn.setText(s).setColor(THEME.danger);
     // 닫으면 덱을 저장하고 시작 화면을 다시 그린다 (상점이 새 덱으로 바뀐다)
     const close = button(this, width / 2 + 310, top, 130, 44, STR.close, () => {
       saveDeck(this.deck);
@@ -2007,10 +2100,10 @@ export class GameScene extends Phaser.Scene {
       if (bg.input) bg.input.cursor = 'pointer';
       bg.on('pointerup', () => {
         if (inDeck) {
-          if (this.deck.length <= 1) return warn.setText(STR.deckMin);
+          if (this.deck.length <= 1) return fail(STR.deckMin);
           this.deck = this.deck.filter((u) => u !== id);
         } else {
-          if (this.deck.length >= size) return warn.setText(STR.deckFull);
+          if (this.deck.length >= size) return fail(STR.deckFull);
           this.deck = [...this.deck, id];
         }
         sfx.play('place');
@@ -2357,7 +2450,7 @@ ${info.tip}`, 16, THEME.text).setWordWrapWidth(470, true).setLineSpacing(3);
   }
 
   /** 도감: 만난 몬스터는 그림과 이름, 못 만난 몬스터는 실루엣과 ???. 누르면 오른쪽에 자세한 정보 */
-  private showBestiary(tab: 'enemies' | 'units' = 'enemies'): void {
+  private showBestiary(tab: 'enemies' | 'units' | 'synergies' = 'enemies'): void {
     const { width, height } = this.sim.cfg.map;
     const p = this.progress;
     const layer = this.modalLayer();
@@ -2368,15 +2461,17 @@ ${info.tip}`, 16, THEME.text).setWordWrapWidth(470, true).setLineSpacing(3);
     layer.add([dim, box, title, close.container]);
     // 탭: 하수구 군단 / 가전 수비대
     const owned = [...UNIT_ORDER, ...GACHA_UNITS].filter((u) => UNIT_ORDER.includes(u) || p.owned.includes(u)).length;
-    (['enemies', 'units'] as const).forEach((t, i) => {
-      const label = `${STR.bestiaryTabs[t]} ${t === 'enemies' ? `${p.seen.length}/${BESTIARY.length}` : `${owned}/${UNIT_ORDER.length + GACHA_UNITS.length}`}`;
-      const b = button(this, width / 2 - 200 + i * 230, 40, 220, 44, label, () => {
+    const count = { enemies: `${p.seen.length}/${BESTIARY.length}`, units: `${owned}/${UNIT_ORDER.length + GACHA_UNITS.length}`, synergies: `${p.synergies.length}/${SYNERGIES.length}` };
+    (['enemies', 'units', 'synergies'] as const).forEach((t, i) => {
+      const b = button(this, width / 2 - 222 + i * 202, 40, 194, 44, `${STR.bestiaryTabs[t]} ${count[t]}`, () => {
         if (t === tab) return;
         layer.destroy();
         this.showBestiary(t);
       }, t === tab ? THEME.green : THEME.neutral, 16);
+      fitText(b.label, 180);
       layer.add(b.container);
     });
+    if (tab === 'synergies') return this.synergyCodex(layer);
     if (tab === 'units') {
       this.unitCodex(layer);
       return;
@@ -2498,6 +2593,31 @@ ${info.tip}`, 15, THEME.text).setWordWrapWidth(320, true).setLineSpacing(3),
       layer.add([cell, pic, label, hit]);
     });
     show(all[0]);
+  }
+
+  /** 합동기 도감: 발견한 것은 짝·이름·효과, 못 찾은 것은 짝 하나만 보여 주고 나머지는 실루엣 */
+  private synergyCodex(layer: Phaser.GameObjects.Container): void {
+    const { width } = this.sim.cfg.map;
+    layer.add(fitText(text(this, width / 2, 92, STR.synergy.hint, 16, THEME.textSoft).setOrigin(0.5), 940));
+    SYNERGIES.forEach((s, i) => {
+      const x = width / 2 - 240 + (i % 2) * 480;
+      const y = 170 + Math.floor(i / 2) * 112;
+      const known = this.progress.synergies.includes(s.id);
+      const info = STR.synergy.list[s.id];
+      layer.add(new RoundBox(this, x, y, 468, 102, known ? THEME.white : 0xeee6da, 14, 0, 'center').setStrokeStyle(known ? 3 : 2, known ? s.color : THEME.cardLine));
+      s.units.forEach((u, k) => {
+        const pic = icon(this, x - 192 + k * 72, y, u, this.sim.cfg.units[u].emoji, 66);
+        if (!known && k === 1) {
+          if ('setTintFill' in pic) pic.setTintFill(0x3a3341);
+          pic.setAlpha(0.35);
+        }
+        layer.add(pic);
+      });
+      layer.add([
+        fitText(text(this, x - 72, y - 26, known ? `${s.emoji} ${info.name}` : STR.unknown, 20, known ? THEME.text : THEME.textSoft).setOrigin(0, 0.5), 295),
+        text(this, x - 72, y - 8, known ? info.desc : STR.synergy.locked, 14, known ? THEME.text : THEME.textSoft).setWordWrapWidth(295, true),
+      ]);
+    });
   }
 
   private showAchievements(): void {

@@ -1,8 +1,9 @@
 import { baseMods, type CardDef, type CardRarity, type Mods } from './cards';
 import { dist, Path } from './path';
 import { makeRng } from './rng';
+import { SYN, synergyOf, SYNERGY_RANGE } from '../data/synergies';
 import type {
-  AbilityDef, AbilityId, Enemy, EnemyDef, EnemyId, MapDef, TargetMode, Unit, UnitDef, UnitId, UnitLevel, Vec, WaveModDef,
+  AbilityDef, AbilityId, Enemy, EnemyDef, EnemyId, MapDef, SynergyDef, SynergyId, TargetMode, Unit, UnitDef, UnitId, UnitLevel, Vec, WaveModDef,
 } from './types';
 
 export interface SpawnGroup {
@@ -67,6 +68,8 @@ export interface GameConfig {
   combo?: { window: number; every: number; money: number; maxTier: number };
   /** 완벽 방어(한 마리도 안 흘림)를 이어 가면 웨이브마다 perStreak × 연속 횟수 (max번까지 커진다) */
   perfect?: { perStreak: number; max: number };
+  /** 합동기 목록. 비어 있으면 옆에 놓아도 아무 일이 없다 */
+  synergies?: SynergyDef[];
   /** 무한 모드: 정해진 웨이브가 끝나도 extraWave로 계속 만든다 */
   endless?: boolean;
   /** 정해진 웨이브 이후의 웨이브를 만드는 함수 (무한 모드용) */
@@ -109,6 +112,10 @@ export type GameEvent =
   | { type: 'cardOffer' }
   | { type: 'cardPicked'; id: string }
   | { type: 'chain'; x: number; y: number; r: number }
+  /** 새로 놓은 가전(a)이 옆 가전(b)과 합동기로 이어졌다 */
+  | { type: 'synergy'; id: SynergyId; a: number; b: number; x: number; y: number }
+  /** 합동기 효과가 터진 자리 (겉모습용) */
+  | { type: 'synergyHit'; id: SynergyId; x: number; y: number; r: number }
   | { type: 'blocked'; x: number; y: number }
   | { type: 'victory' };
 
@@ -193,6 +200,13 @@ const MAX_GLOBAL_SLOW = 0.6;
 /** 얼었다 풀린 적이 다시 얼지 않는 시간(초) */
 const FREEZE_IMMUNE = 2.5;
 
+/** 합동기로 이어진 가전 한 쌍 (uid) */
+export interface SynergyLink {
+  def: SynergyDef;
+  a: Unit;
+  b: Unit;
+}
+
 export class Game {
   readonly cfg: GameConfig;
   /** 맵의 길들. 첫 번째 길은 path로도 쓸 수 있다 */
@@ -214,6 +228,8 @@ export class Game {
   /** 무한 모드 여부. 20웨이브 승리 후 '계속 버티기'로 켤 수도 있다 */
   endless: boolean;
   zones: Zone[] = [];
+  /** 지금 이어진 합동기 (화면의 연결선) */
+  links: SynergyLink[] = [];
   /** 이번 판에 고른 카드 id (고른 순서대로, 겹친 카드는 여러 번 들어 있다) */
   cards: string[] = [];
   /** 고른 카드가 반영된 수치 */
@@ -407,11 +423,17 @@ export class Game {
     // 선풍기 바람은 크리티컬과 공격력 버프를 받지 않는다
     const pulse = def.kind === 'slow';
     const dmgMul = pulse ? 1 : (u?.dmgMul ?? 1);
-    const critChance = pulse ? 0 : Math.min(1, (this.cfg.critChance + m.critChance) * m.critChanceMul);
+    const critChance = pulse ? 0 : this.critChance(id, u);
     const crit = 1 + critChance * (this.cfg.critMul + m.critDamage - 1);
     const hit = (lv.damage * crit * dmgMul * speed) / lv.cooldown;
     const burn = lv.dot ? lv.dot.dps * m.damage[id] * m.allDamage * dmgMul : 0;
     return { dps: hit + burn, max: hit * (lv.ramp?.max ?? 1) + burn };
+  }
+
+  /** 크리티컬 확률: 카드와 스마트 토스트 합동기 반영 */
+  private critChance(id: UnitId, u?: Unit): number {
+    const smart = id === 'toaster' && u?.synergies.includes('smart') ? SYN.smart.crit : 0;
+    return Math.min(1, (this.cfg.critChance + this.mods.critChance + smart) * this.mods.critChanceMul);
   }
 
   /** 스킬의 현재 수치 (카드 효과 반영) */
@@ -541,8 +563,11 @@ export class Game {
     this.tradeInReady = false;
     this.units.push({
       uid: this.nextUid++, def, level: 0, branch: null, stars: 0, x, y, cooldown: 0, target: 'first', invested: cost, buffMul: 1, tauntTime: 0, tauntSlow: 0,
-      rampTarget: 0, rampMul: 1, dmgMul: 1, dealt: 0, kills: 0,
+      rampTarget: 0, rampMul: 1, dmgMul: 1, synergies: [], shots: 0, dealt: 0, kills: 0,
     });
+    this.linkUnits();
+    const uid = this.units[this.units.length - 1].uid;
+    for (const l of this.links) if (l.b.uid === uid) this.events.push({ type: 'synergy', id: l.def.id, a: l.b.uid, b: l.a.uid, x: (l.a.x + l.b.x) / 2, y: (l.a.y + l.b.y) / 2 });
     return { ok: true };
   }
 
@@ -575,7 +600,42 @@ export class Game {
     this.money += this.sellValue(u);
     if (this.mods.tradeIn > 0) this.tradeInReady = true;
     this.units = this.units.filter((x) => x !== u);
+    this.linkUnits();
     return { ok: true };
+  }
+
+  /** (x, y)에 id를 놓으면 이어질 합동기와 그 짝 (설치 미리보기용) */
+  synergiesAt(id: UnitId, x: number, y: number): { def: SynergyDef; unit: Unit }[] {
+    const list = this.cfg.synergies ?? [];
+    return this.units.flatMap((unit) => {
+      const def = dist(unit, { x, y }) <= SYNERGY_RANGE ? synergyOf(list, id, unit.def.id) : undefined;
+      return def ? [{ def, unit }] : [];
+    });
+  }
+
+  /** 옆 칸끼리 합동기를 잇는다. 가전을 놓거나 팔 때만 부른다. 나중에 놓은 가전이 항상 b */
+  private linkUnits(): void {
+    this.links = [];
+    const list = this.cfg.synergies ?? [];
+    for (const u of this.units) u.synergies = [];
+    if (!list.length) return;
+    this.units.forEach((b, i) => {
+      for (const a of this.units.slice(0, i)) {
+        if (dist(a, b) > SYNERGY_RANGE) continue;
+        const def = synergyOf(list, a.def.id, b.def.id);
+        if (!def) continue;
+        this.links.push({ def, a, b });
+        for (const u of [a, b]) if (!u.synergies.includes(def.id)) u.synergies.push(def.id);
+      }
+    });
+  }
+
+  /** 합동기로 적을 잠깐 멈춘다 (보스는 짧게, 풀린 뒤 한동안은 다시 안 멈춘다) */
+  private synStun(e: Enemy, sec: number): void {
+    if (e.synImmune > 0 || e.hp <= 0) return;
+    const t = sec * (e.def.boss ? 0.3 : 1);
+    e.stunTime = Math.max(e.stunTime, t);
+    e.synImmune = t + SYN.immune;
   }
 
   /** 이번 웨이브에서 처리한 비율 (0~1). 웨이브 중이 아니면 0 */
@@ -737,14 +797,16 @@ export class Game {
       uid: this.nextUid++, def, hp, maxHp: hp, dist, lane, left: path.length - dist, x: p.x, y: p.y,
       slowMul: 1, slowTime: 0, stunTime: 0, frozenVuln: 1, hackMul: 1, knockImmune: 0, knocks: 0, freezeImmune: 0, summonTimer: def.summon?.interval ?? 0,
       shield: def.shield ?? 0, hidden: false, phaseTimer: def.phase?.every ?? 0, healTimer: def.heal?.interval ?? 0, healCd: 0, tauntTimer: def.taunt?.every ?? 0, weighMode: 0, weighTimer: def.weigh ? def.weigh.every * 0.5 : 0,
-      burnDps: 0, burnTime: 0, shred: 0, burnBy: null, lastHit: null,
+      burnDps: 0, burnTime: 0, wetTime: 0, synImmune: 0, shred: 0, burnBy: null, lastHit: null,
     };
     this.enemies.push(e);
     return e;
   }
 
   private step(dt: number): void {
-    for (const k of Object.keys(this.cooldowns) as AbilityId[]) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
+    // 무선 충전 합동기: 스킬 대기시간이 빨리 흐른다
+    const rate = this.links.some((l) => l.def.id === 'wireless') ? SYN.wireless.rate : 1;
+    for (const k of Object.keys(this.cooldowns) as AbilityId[]) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt * rate);
     this.overloadTime = Math.max(0, this.overloadTime - dt);
     if (this.phase === 'intermission') {
       this.timer -= dt;
@@ -961,7 +1023,8 @@ export class Game {
         const t = pickTarget(targets, u.target, u);
         this.events.push({ type: 'shot', unit: u.uid, kind: u.def.id, branch, from: { x: u.x, y: u.y }, to: { x: t.x, y: t.y }, color: u.def.color });
         // 크리티컬은 한 번의 공격 단위로 굴린다 (범위 공격이면 맞은 적 모두에게 적용)
-        const crit = this.rng() < Math.min(1, (this.cfg.critChance + this.mods.critChance) * this.mods.critChanceMul);
+        const has = (id: SynergyId) => u.synergies.includes(id);
+        const crit = this.rng() < this.critChance(u.def.id, u);
         let dmg = (crit ? lv.damage * (this.cfg.critMul + this.mods.critDamage) : lv.damage) * u.dmgMul;
         if (lv.ramp) {
           // 같은 적을 계속 지지면 배율이 쌓이고, 대상이 바뀌면 처음부터
@@ -997,8 +1060,21 @@ export class Game {
           } else {
             hits.push(t);
           }
+          const whirl = has('whirl') && u.def.id === 'vacuum';
+          const shatter = has('shatter') && u.def.id === 'iron';
+          const shock = has('shock') && u.def.id === 'strip';
           for (const e of hits) {
-            this.damage(e, dmg, opts, lv.shred);
+            const slowed = e.slowTime > 0 || e.stunTime > 0;
+            const frozen = e.stunTime > 0 && e.frozenVuln > 1;
+            const mul = whirl && slowed ? SYN.whirl.mul : shock && e.wetTime > 0 ? SYN.shock.mul : 1;
+            this.damage(e, dmg * mul, opts, lv.shred);
+            if (shock && e.wetTime > 0) this.events.push({ type: 'synergyHit', id: 'shock', x: e.x, y: e.y, r: 40 });
+            if (shatter && slowed) this.splashFrom(e, SYN.shatter.r, dmg * (frozen ? SYN.shatter.frozen : SYN.shatter.slowed), 'shatter', opts);
+            if (u.def.id === 'dishwasher') {
+              if (has('shock')) e.wetTime = SYN.shock.wet;
+              if (has('icewater')) this.synStun(e, SYN.icewater.freeze);
+            }
+            if (u.def.id === 'swatter' && has('paralyze')) this.synStun(e, SYN.paralyze.stun);
             if (crit) this.ignite(e, dmg, u);
             if (lv.dot && e.hp > 0 && e.shield <= 0) {
               const dps = lv.dot.dps * this.mods.damage[u.def.id] * this.mods.allDamage * u.dmgMul;
@@ -1007,6 +1083,8 @@ export class Game {
               e.burnTime = lv.dot.duration;
             }
           }
+          if (lv.dot && has('firestorm')) this.spreadFire(t, lv.dot, u);
+          if (u.def.id === 'toaster' && has('blast') && ++u.shots % SYN.blast.every === 0) this.splashFrom(t, SYN.blast.r, dmg * SYN.blast.pct, 'blast', opts);
           if (lv.chainHits && lv.chainHits > 1) {
             // 멀티탭: 가까운 적으로 번개가 튕긴다
             const points: Vec[] = [{ x: u.x, y: u.y }, { x: t.x, y: t.y }];
@@ -1021,7 +1099,7 @@ export class Game {
               }
               if (!next) break;
               power *= 0.7;
-              this.damage(next, power, opts);
+              this.damage(next, power * (shock && next.wetTime > 0 ? SYN.shock.mul : 1), opts);
               hit.add(next.uid);
               points.push({ x: next.x, y: next.y });
               from = next;
@@ -1045,6 +1123,28 @@ export class Game {
       if (dx * dx + dy * dy <= r * r) out.push(e);
     }
     return out;
+  }
+
+  /** 합동기: 맞은 적 주변의 다른 적에게 피해 */
+  private splashFrom(center: Enemy, r: number, amount: number, id: SynergyId, opts: DamageOpts): void {
+    this.events.push({ type: 'synergyHit', id, x: center.x, y: center.y, r });
+    for (const o of this.inRange(center, r)) if (o !== center) this.damage(o, amount, opts);
+  }
+
+  /** 불바람 합동기: 가스레인지의 화상이 대상 주변으로 약하게 번진다 (더 센 화상이 있으면 그대로) */
+  private spreadFire(center: Enemy, dot: { dps: number; duration: number }, by: Unit): void {
+    const dps = dot.dps * SYN.firestorm.pct * this.mods.damage[by.def.id] * this.mods.allDamage * by.dmgMul;
+    let spread = false;
+    for (const o of this.inRange(center, SYN.firestorm.r)) {
+      if (o === center || o.shield > 0) continue;
+      spread = true;
+      if (dps >= o.burnDps) {
+        o.burnBy = by;
+        o.burnDps = dps;
+        o.burnTime = dot.duration;
+      }
+    }
+    if (spread) this.events.push({ type: 'synergyHit', id: 'firestorm', x: center.x, y: center.y, r: SYN.firestorm.r });
   }
 
   /** 발화 카드: 크리티컬로 맞은 적에게 화상을 붙인다 (더 센 화상이 있으면 그대로 둔다) */
@@ -1121,7 +1221,9 @@ export class Game {
       for (const e of dead) {
         // 끈끈이 보상 카드: 감속·기절 중에 죽은 적은 돈을 더 준다
         const sticky = e.slowTime > 0 || e.stunTime > 0 ? this.mods.slowBounty : 0;
-        const reward = sticky + Math.max(1, Math.round(
+        // 동전 줍기 합동기: 세탁기 옆 청소기가 처치하면 돈을 더 준다
+        const picked = e.lastHit?.def.id === 'vacuum' && e.lastHit.synergies.includes('coins') ? SYN.coins.money : 0;
+        const reward = sticky + picked + Math.max(1, Math.round(
           e.def.reward * this.cfg.rewardMul * this.mods.reward * this.bountyMul(e) * (this.activeMod?.rewardMul ?? 1),
         ));
         this.money += reward;
@@ -1153,6 +1255,8 @@ export class Game {
     for (const e of this.enemies) {
       if (e.knockImmune > 0) e.knockImmune -= dt;
       if (e.freezeImmune > 0) e.freezeImmune -= dt;
+      if (e.synImmune > 0) e.synImmune -= dt;
+      if (e.wetTime > 0) e.wetTime -= dt;
       if (e.burnTime > 0) {
         e.burnTime -= dt;
         // 화상은 방어력을 무시한다 (틱마다 방어력에 깎이면 피해가 거의 안 들어간다)

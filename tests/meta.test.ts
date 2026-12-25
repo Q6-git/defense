@@ -215,13 +215,13 @@ describe('강화 화면에 보여 주는 항목', () => {
 });
 
 describe('덱 칸 수', () => {
-  it('처음에는 6칸, 지옥을 깨면(업적) 7칸', () => {
+  it('처음에는 7칸, 지옥을 깨면(업적) 8칸', () => {
     const p = emptyProgress();
-    expect(deckSize(p)).toBe(6);
-    p.done.push('clear_hard');
-    expect(deckSize(p)).toBe(6);
-    p.done.push('clear_hell');
     expect(deckSize(p)).toBe(7);
+    p.done.push('clear_hard');
+    expect(deckSize(p)).toBe(7);
+    p.done.push('clear_hell');
+    expect(deckSize(p)).toBe(8);
   });
 
   it('지옥 업적은 20웨이브를 지옥에서 깼을 때만 (무한 모드에서 20웨이브를 넘긴 것도 포함)', () => {

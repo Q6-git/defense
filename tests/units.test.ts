@@ -183,7 +183,7 @@ describe('타겟팅 모드', () => {
 describe('DPS 표시', () => {
   /** 1초 동안 실제로 준 피해를 재서 dps()와 비교한다 (크리티컬 0, 방어력 0인 적) */
   function measured(unit: 'toaster' | 'stove' | 'microwave', setup?: (g: Game) => void) {
-    const g = new Game({ ...defaultConfig(), startMoney: 1e6, critChance: 0, seed: 1, cards: [] });
+    const g = new Game({ ...defaultConfig(), startMoney: 1e6, critChance: 0, seed: 1, cards: [], synergies: [] });
     g.apply({ type: 'startWave' });
     g.enemies = [];
     (g as unknown as { spawnQueue: unknown[] }).spawnQueue = [];
