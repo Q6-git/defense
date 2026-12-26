@@ -1,9 +1,10 @@
 import { baseMods, type CardDef, type CardRarity, type Mods } from './cards';
 import { dist, Path } from './path';
 import { makeRng } from './rng';
+import { ROUTE_MODS, ROUTE_REWARDS, ROUTE_SQUADS, SQUAD_SHARE } from '../data/routes';
 import { SYN, synergyOf, SYNERGY_RANGE } from '../data/synergies';
 import type {
-  AbilityDef, AbilityId, Enemy, EnemyDef, EnemyId, MapDef, SynergyDef, SynergyId, TargetMode, Unit, UnitDef, UnitId, UnitLevel, Vec, WaveModDef,
+  AbilityDef, AbilityId, Enemy, EnemyDef, EnemyId, MapDef, SynergyDef, SynergyId, TargetMode, RouteReward, Unit, UnitDef, UnitId, UnitLevel, Vec, WaveModDef, WaveRoute,
 } from './types';
 
 export interface SpawnGroup {
@@ -13,6 +14,8 @@ export interface SpawnGroup {
   interval: number;
   /** 웨이브 시작 후 이 그룹이 시작되는 시점(초) */
   delay: number;
+  /** 웨이브 선택의 지원군 */
+  squad?: boolean;
 }
 
 export interface WaveDef {
@@ -68,6 +71,8 @@ export interface GameConfig {
   combo?: { window: number; every: number; money: number; maxTier: number };
   /** 완벽 방어(한 마리도 안 흘림)를 이어 가면 웨이브마다 perStreak × 연속 횟수 (max번까지 커진다) */
   perfect?: { perStreak: number; max: number };
+  /** 직전에 상대를 고르는 웨이브들. 없으면 고르지 않는다 */
+  routeWaves?: number[];
   /** 합동기 목록. 비어 있으면 옆에 놓아도 아무 일이 없다 */
   synergies?: SynergyDef[];
   /** 무한 모드: 정해진 웨이브가 끝나도 extraWave로 계속 만든다 */
@@ -111,6 +116,9 @@ export type GameEvent =
   | { type: 'gameOver' }
   | { type: 'cardOffer' }
   | { type: 'cardPicked'; id: string }
+  | { type: 'routeOffer' }
+  /** 고른 도전·위험 웨이브를 깨고 보상을 받았다. 부품은 화면 쪽에서 더한다 */
+  | { type: 'routeReward'; reward: RouteReward }
   | { type: 'chain'; x: number; y: number; r: number }
   /** 새로 놓은 가전(a)이 옆 가전(b)과 합동기로 이어졌다 */
   | { type: 'synergy'; id: SynergyId; a: number; b: number; x: number; y: number }
@@ -128,6 +136,7 @@ export type Command =
   | { type: 'startWave' }
   | { type: 'continueEndless' }
   | { type: 'pickCard'; index: number }
+  | { type: 'pickRoute'; index: number }
   | { type: 'skipCard' }
   | { type: 'rerollCards' }
   | { type: 'ability'; id: AbilityId; x?: number; y?: number };
@@ -236,6 +245,12 @@ export class Game {
   mods: Mods = baseMods();
   /** 지금 고르라고 내민 카드. 있는 동안 게임은 멈춘다 */
   offer: CardDef[] | null = null;
+  /** 지금 고르라고 내민 다음 웨이브 선택지. 있는 동안 게임은 멈춘다 */
+  routes: WaveRoute[] | null = null;
+  /** 고른 웨이브 (그 웨이브를 깨면 null) */
+  route: WaveRoute | null = null;
+  /** 내민 카드의 최소 등급: 1이면 희귀 이상, 2면 전설 한 장 포함 (웨이브 선택 보상) */
+  private offerGrade = 0;
   /** 지금 내민 카드를 이미 다시 뽑았는지 */
   rerolled = false;
   /** 보상 판매 카드: 가전을 팔아서 다음 설치가 할인되는 상태 */
@@ -268,7 +283,7 @@ export class Game {
   private nextUid = 1;
   private nextLane = 0;
   private waveTime = 0;
-  private spawnQueue: { t: number; id: EnemyId }[] = [];
+  private spawnQueue: { t: number; id: EnemyId; squad?: boolean }[] = [];
 
   constructor(cfg: GameConfig) {
     this.cfg = cfg;
@@ -318,6 +333,13 @@ export class Game {
         return this.useAbility(cmd.id, cmd.x ?? 0, cmd.y ?? 0);
       case 'pickCard':
         return this.pickCard(cmd.index);
+      case 'pickRoute': {
+        const route = this.routes?.[cmd.index];
+        if (!route) return { ok: false, reason: 'phase' };
+        this.route = route;
+        this.routes = null;
+        return { ok: true };
+      }
       case 'skipCard':
         if (!this.offer) return { ok: false, reason: 'phase' };
         this.money += this.cfg.cardSkipMoney ?? 0;
@@ -475,7 +497,7 @@ export class Game {
     if (!this.offer || cost === undefined) return { ok: false, reason: 'phase' };
     if (this.rerolled) return { ok: false, reason: 'used' };
     if (this.money < cost) return { ok: false, reason: 'money' };
-    const fresh = this.drawCards(this.offer);
+    const fresh = this.drawCards(this.offer, this.offerGrade);
     if (!fresh.length) return { ok: false, reason: 'used' };
     this.money -= cost;
     this.offer = fresh;
@@ -484,8 +506,8 @@ export class Game {
     return { ok: true };
   }
 
-  /** 카드를 뽑는다 (기본 3장). 뒤 웨이브일수록 희귀·전설이 잘 나온다. exclude: 다시 뽑을 때 빼는 카드 */
-  private drawCards(exclude: CardDef[] = []): CardDef[] {
+  /** 카드를 뽑는다 (기본 3장). 뒤 웨이브일수록 희귀·전설이 잘 나온다. exclude: 다시 뽑을 때 빼는 카드, grade: offerGrade */
+  private drawCards(exclude: CardDef[] = [], grade = 0): CardDef[] {
     const deck = this.cfg.deck;
     const pool = (this.cfg.cards ?? []).filter(
       (c) => this.cardCount(c.id) < c.max && (c.hp === undefined || c.hp >= 0 || this.hp > -c.hp)
@@ -495,7 +517,10 @@ export class Game {
     const weight: Record<CardRarity, number> = { common: 60, rare: 30 + this.wave, legend: 10 + this.wave * 0.5 };
     const out: CardDef[] = [];
     while (out.length < choices && pool.length) {
-      const rarities = (['common', 'rare', 'legend'] as CardRarity[]).filter((r) => pool.some((c) => c.rarity === r));
+      const left = (['common', 'rare', 'legend'] as CardRarity[]).filter((r) => pool.some((c) => c.rarity === r));
+      // 등급을 보장하되, 그 등급이 다 떨어졌으면 남은 것에서 뽑는다
+      const good = left.filter((r) => grade === 0 || (grade >= 2 && !out.length ? r === 'legend' : r !== 'common'));
+      const rarities = good.length ? good : left;
       let roll = this.rng() * rarities.reduce((a, r) => a + weight[r], 0);
       let rarity = rarities[rarities.length - 1];
       for (const r of rarities) {
@@ -659,6 +684,7 @@ export class Game {
    * 웨이브 번호별로 따로 굴려서, 미리보기를 먼저 보든 나중에 보든 결과가 같다.
    */
   waveMod(n: number): WaveModDef | null {
+    if (this.route?.wave === n && this.route.tier > 0) return this.route.mod;
     const mods = this.cfg.waveMods ?? [];
     const every = this.cfg.specialEvery ?? 0;
     if (!mods.length || every <= 0 || n % every !== 0 || n < (this.cfg.specialFrom ?? 0)) return null;
@@ -702,13 +728,54 @@ export class Game {
   }
 
   /** n번째 웨이브에 나오는 적 종류별 마릿수 (미리보기용) */
-  wavePreview(n: number): { id: EnemyId; count: number }[] {
-    const def = this.waveDef(n);
-    if (!def) return [];
+  wavePreview(n: number, route = this.route): { id: EnemyId; count: number }[] {
     const counts = new Map<EnemyId, number>();
-    const mod = this.waveMod(n);
-    for (const g of def.groups) counts.set(g.enemy, (counts.get(g.enemy) ?? 0) + this.groupCount(g, mod));
+    const mod = route?.wave === n && route.tier > 0 ? route.mod : this.waveMod(n);
+    for (const g of this.waveGroups(n, route)) counts.set(g.enemy, (counts.get(g.enemy) ?? 0) + this.groupCount(g, mod));
     return [...counts].map(([id, count]) => ({ id, count }));
+  }
+
+  /** n번째 웨이브의 적 그룹. 고른 선택지에 지원군이 있으면 뒤에 붙인다 */
+  private waveGroups(n: number, route = this.route): SpawnGroup[] {
+    const groups = this.waveDef(n)?.groups ?? [];
+    const s = route?.wave === n ? route.squad : null;
+    return s ? [...groups, { enemy: s.enemy, count: s.count, interval: Math.min(1.5, 9 / s.count), delay: 3, squad: true }] : groups;
+  }
+
+  /** n번째 웨이브의 선택지 3개 (평범, 도전, 위험). 판(시드)과 웨이브가 같으면 늘 같고, 카드·크리티컬 난수에는 영향을 주지 않는다 */
+  makeRoutes(n: number): WaveRoute[] {
+    const rng = makeRng(this.seed * 6007 + n * 131);
+    /** 목록에서 하나를 뽑아 뺀다: 도전과 위험이 겹치지 않게 */
+    const take = <T>(list: T[]): T | undefined => list.splice(Math.floor(rng() * list.length), 1)[0];
+    const hp = (id: EnemyId): number => {
+      const d = this.cfg.enemies[id];
+      return d.hp + (d.splitInto ? d.splitInto.count * hp(d.splitInto.id) : 0);
+    };
+    const total = this.waveGroups(n, null).reduce((a, g) => a + hp(g.enemy) * g.count, 0);
+    const met = (id: EnemyId) => this.cfg.waves.slice(0, n).some((w) => w.groups.some((g) => g.enemy === id));
+    const mods = (this.cfg.waveMods ?? []).filter((m) => ROUTE_MODS.includes(m.id));
+    const squads = ROUTE_SQUADS.filter(([id]) => met(id));
+    const squad = (tier: 1 | 2) => {
+      const s = take(squads);
+      return s ? { enemy: s[0], count: Math.min(s[1], Math.max(2, Math.round((total * SQUAD_SHARE[tier]) / hp(s[0])))) } : null;
+    };
+    const kinds = (Object.keys(ROUTE_REWARDS) as RouteReward['kind'][]).filter((k) => k !== 'card' || this.cfg.cards?.length);
+    const make = (tier: 1 | 2): WaveRoute => {
+      const withMod = tier === 2 || rng() < 0.5;
+      const kind = take(kinds)!;
+      return {
+        wave: n, tier,
+        mod: withMod ? (take(mods) ?? null) : null,
+        squad: tier === 2 || !withMod ? squad(tier) : null,
+        reward: { kind, amount: ROUTE_REWARDS[kind](tier, n, this.cfg.startHp) },
+      };
+    };
+    return [{ wave: n, tier: 0, mod: null, squad: null, reward: null }, make(1), make(2)];
+  }
+
+  /** 카드나 다음 웨이브를 고르는 중인지 (게임이 멈춘다) */
+  get choosing(): boolean {
+    return !!this.offer || !!this.routes;
   }
 
   /** 변칙(러시)이 반영된 그룹 마릿수. 보스는 늘지 않는다 */
@@ -718,7 +785,7 @@ export class Game {
   }
 
   private useAbility(id: AbilityId, x: number, y: number): CommandResult {
-    if (this.finished || this.phase === 'ready' || this.offer) return { ok: false, reason: 'phase' };
+    if (this.finished || this.phase === 'ready' || this.choosing) return { ok: false, reason: 'phase' };
     if (this.cooldowns[id] > 0) return { ok: false, reason: 'cooldown' };
     const def = this.abilityStats(id);
     this.cooldowns[id] = def.cooldown;
@@ -740,7 +807,7 @@ export class Game {
   }
 
   private startWave(): boolean {
-    if ((this.phase !== 'ready' && this.phase !== 'intermission') || this.offer || !this.waveDef(this.wave + 1)) return false;
+    if ((this.phase !== 'ready' && this.phase !== 'intermission') || this.choosing || !this.waveDef(this.wave + 1)) return false;
     this.breakerUsed = false;
     const bonus = this.earlyBonus;
     if (bonus > 0) {
@@ -757,11 +824,11 @@ export class Game {
       type: 'waveStart', wave: this.wave, boss: def.groups.some((g) => this.cfg.enemies[g.enemy].boss), mod: this.activeMod,
     });
     this.spawnQueue = [];
-    for (const g of def.groups) {
+    for (const g of this.waveGroups(this.wave)) {
       // 마릿수가 늘어도 그룹이 나오는 데 걸리는 시간은 같게 간격을 줄인다
       const count = this.groupCount(g, this.activeMod);
       const interval = (g.interval * g.count) / count;
-      for (let i = 0; i < count; i++) this.spawnQueue.push({ t: g.delay + i * interval, id: g.enemy });
+      for (let i = 0; i < count; i++) this.spawnQueue.push({ t: g.delay + i * interval, id: g.enemy, squad: g.squad });
     }
     this.spawnQueue.sort((a, b) => a.t - b.t);
     this.waveTotal = this.spawnQueue.length;
@@ -771,7 +838,7 @@ export class Game {
 
   update(dt: number): void {
     // 카드를 고르는 동안에는 게임이 멈춘다
-    while (dt > 0 && !this.finished && !this.offer) {
+    while (dt > 0 && !this.finished && !this.choosing) {
       const step = Math.min(dt, MAX_STEP);
       this.step(step);
       dt -= step;
@@ -797,7 +864,7 @@ export class Game {
       uid: this.nextUid++, def, hp, maxHp: hp, dist, lane, left: path.length - dist, x: p.x, y: p.y,
       slowMul: 1, slowTime: 0, stunTime: 0, frozenVuln: 1, hackMul: 1, knockImmune: 0, knocks: 0, freezeImmune: 0, summonTimer: def.summon?.interval ?? 0,
       shield: def.shield ?? 0, hidden: false, phaseTimer: def.phase?.every ?? 0, healTimer: def.heal?.interval ?? 0, healCd: 0, tauntTimer: def.taunt?.every ?? 0, weighMode: 0, weighTimer: def.weigh ? def.weigh.every * 0.5 : 0,
-      burnDps: 0, burnTime: 0, wetTime: 0, synImmune: 0, shred: 0, burnBy: null, lastHit: null,
+      burnDps: 0, burnTime: 0, squad: false, wetTime: 0, synImmune: 0, shred: 0, burnBy: null, lastHit: null,
     };
     this.enemies.push(e);
     return e;
@@ -822,7 +889,8 @@ export class Game {
     if (this.phase === 'wave') {
       this.waveTime += dt;
       while (this.spawnQueue.length && this.spawnQueue[0].t <= this.waveTime) {
-        this.spawnEnemy(this.spawnQueue.shift()!.id);
+        const s = this.spawnQueue.shift()!;
+        this.spawnEnemy(s.id).squad = !!s.squad;
       }
     }
     this.summon(dt);
@@ -851,6 +919,14 @@ export class Game {
       incomes.push({ type: 'income', x: u.x, y: u.y, amount: income });
     }
     this.events.push({ type: 'waveCleared', wave: this.wave, bonus, income: total, perfect: this.perfectStreak, perfectBonus }, ...incomes);
+    // 고른 도전·위험 웨이브의 보상
+    const won = this.route?.wave === this.wave ? this.route.reward : null;
+    this.route = null;
+    if (won) {
+      if (won.kind === 'money') this.money += won.amount;
+      if (won.kind === 'hp') this.hp += won.amount;
+      this.events.push({ type: 'routeReward', reward: won });
+    }
     if (!this.waveDef(this.wave + 1)) {
       this.phase = 'won';
       this.events.push({ type: 'victory' });
@@ -858,13 +934,19 @@ export class Game {
       this.phase = 'intermission';
       this.timer = this.cfg.intermission;
       const every = this.cfg.cardEvery ?? 0;
-      if (every > 0 && this.wave % every === 0) {
-        const offer = this.drawCards();
+      this.offerGrade = won?.kind === 'card' ? won.amount : 0;
+      if (this.offerGrade > 0 || (every > 0 && this.wave % every === 0)) {
+        const offer = this.drawCards([], this.offerGrade);
         if (offer.length) {
           this.offer = offer;
           this.rerolled = false;
           this.events.push({ type: 'cardOffer' });
         }
+      }
+      // 카드와 겹치면 카드만 (기본 설정에서는 겹치지 않는다)
+      if (!this.offer && this.cfg.routeWaves?.includes(this.wave + 1)) {
+        this.routes = this.makeRoutes(this.wave + 1);
+        this.events.push({ type: 'routeOffer' });
       }
     }
   }
@@ -1223,7 +1305,7 @@ export class Game {
         const sticky = e.slowTime > 0 || e.stunTime > 0 ? this.mods.slowBounty : 0;
         // 동전 줍기 합동기: 세탁기 옆 청소기가 처치하면 돈을 더 준다
         const picked = e.lastHit?.def.id === 'vacuum' && e.lastHit.synergies.includes('coins') ? SYN.coins.money : 0;
-        const reward = sticky + picked + Math.max(1, Math.round(
+        const reward = e.squad ? 0 : sticky + picked + Math.max(1, Math.round(
           e.def.reward * this.cfg.rewardMul * this.mods.reward * this.bountyMul(e) * (this.activeMod?.rewardMul ?? 1),
         ));
         this.money += reward;
@@ -1237,7 +1319,7 @@ export class Game {
           this.events.push({ type: 'sixtySeven', x: e.x, y: e.y, kills: this.kills });
         }
         const sp = e.def.splitInto;
-        if (sp) for (let i = 0; i < sp.count; i++) this.spawnEnemy(sp.id, Math.max(0, e.dist - i * 14), e.lane);
+        if (sp) for (let i = 0; i < sp.count; i++) this.spawnEnemy(sp.id, Math.max(0, e.dist - i * 14), e.lane).squad = e.squad;
         if (this.mods.chain > 0) {
           const dmg = e.maxHp * this.mods.chain;
           for (const o of this.enemies) {

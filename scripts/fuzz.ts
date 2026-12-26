@@ -27,7 +27,9 @@ for (let seed = 1; seed <= 120; seed++) {
   try {
     for (let t = 0; t < 4000 && !g.finished; t++) {
       const roll = r();
-      if (g.offer) {
+      if (g.routes) {
+        g.apply({ type: 'pickRoute', index: Math.floor(r() * 3) });
+      } else if (g.offer) {
         const c = r();
         g.apply(c < 0.2 ? { type: 'rerollCards' } : c < 0.3 ? { type: 'skipCard' } : { type: 'pickCard', index: Math.floor(r() * g.offer.length) });
       } else if (roll < 0.15) {

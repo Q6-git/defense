@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { defaultConfig } from '../config';
 import { Game, MASTERY, type GameEvent } from '../core/game';
 import { applyMeta, buyResearch, DECK, deckSize, enhance, enhanceChance, enhanceCost, enhanceKinds, ENHANCE_GREAT, ENHANCE_PITY, masteryLevel, masteryTier, META, RESEARCH, researchCost, researchLevel } from '../meta';
-import { TARGET_MODES, type AbilityId, type DifficultyId, type Enemy, type EnemyId, type SynergyDef, type SynergyId, type Unit, type UnitId, type UnitLevel } from '../core/types';
+import { TARGET_MODES, type AbilityId, type DifficultyId, type Enemy, type EnemyId, type RouteReward, type SynergyDef, type SynergyId, type Unit, type UnitId, type UnitLevel, type WaveRoute } from '../core/types';
 import { ABILITY_ORDER } from '../data/abilities';
 import { DIFFICULTIES, DIFFICULTY_ORDER } from '../data/difficulty';
 import { MAP_ORDER, type MapId } from '../data/map';
@@ -543,7 +543,7 @@ export class GameScene extends Phaser.Scene {
 
   private onMapTap(x: number, y: number): void {
     const { area } = this.sim.cfg.map;
-    if (this.pauseLayer || this.sim.offer || this.sim.finished || x >= area.x + area.w || y < area.y) return; // 패널/상단 바는 버튼이 처리
+    if (this.pauseLayer || this.sim.choosing || this.sim.finished || x >= area.x + area.w || y < area.y) return; // 패널/상단 바는 버튼이 처리
     const screen = { x, y };
     ({ x, y } = this.toGame(x, y));
     if (this.aiming) {
@@ -595,7 +595,7 @@ export class GameScene extends Phaser.Scene {
   private setupCameraInput(): void {
     const { area } = this.sim.cfg.map;
     const inMap = (p: { x: number; y: number }) => p.x < area.x + area.w && p.y > area.y;
-    const blocked = () => !!this.pauseLayer || !!this.sim.offer || this.picking || this.endScreen.length > 0;
+    const blocked = () => !!this.pauseLayer || this.sim.choosing || this.picking || this.endScreen.length > 0;
     let drag: { x: number; y: number; moved: boolean } | null = null;
     let pinch: number | null = null;
     this.input.addPointer(1);
@@ -667,7 +667,7 @@ export class GameScene extends Phaser.Scene {
       sfx.play('error');
       return;
     }
-    if (this.sim.offer) return;
+    if (this.sim.choosing) return;
     if (this.sim.cfg.abilities[id].radius) {
       // 범위 스킬은 조준 모드로 들어간다
       this.select(null);
@@ -709,7 +709,7 @@ export class GameScene extends Phaser.Scene {
     if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (this.pauseLayer || this.introLayer || this.picking || this.sim.finished) return;
     const n = /^(?:Digit|Numpad)([1-9])$/.exec(ev.code);
-    if (this.sim.offer) {
+    if (this.sim.choosing) {
       if (n) this.pickByKey?.(Number(n[1]) - 1);
       return;
     }
@@ -1360,10 +1360,13 @@ export class GameScene extends Phaser.Scene {
       reward ? STR.rewardPreview(reward.wave, reward.bonus, reward.income, clearParts(reward.wave, gm.totalWaves, this.setup.difficulty)) : '',
     );
     const am = gm.activeMod;
-    this.modLabel.setText(am ? `${am.emoji} ${STR.waveMods[am.id].name}: ${STR.waveMods[am.id].desc}` : '');
+    // 고른 웨이브의 조건과 보상 (깰 때까지), 아니면 진행 중인 특수 웨이브 안내
+    const info = gm.route?.reward ? [...this.routeTerms(gm.route), `🎁 ${this.rewardName(gm.route.reward)}`].join('   ')
+      : am ? `${am.emoji} ${STR.waveMods[am.id].name}: ${STR.waveMods[am.id].desc}` : '';
+    if (this.modLabel.text !== info) fitText(this.modLabel.setFontSize(17).setText(info), 760, 11);
     this.pauseBtn.setEnabled(!gm.finished && !this.picking);
     this.viewBtn.container.setVisible(!!this.board && this.board.view.zoom > 1.01);
-    this.waveBtn.setEnabled((gm.phase === 'ready' || gm.phase === 'intermission') && !gm.offer);
+    this.waveBtn.setEnabled((gm.phase === 'ready' || gm.phase === 'intermission') && !gm.choosing);
     this.waveBtn.setText(
       gm.phase === 'intermission' ? STR.nextWave(Math.ceil(gm.timer), gm.earlyBonus)
         : gm.phase === 'ready' ? STR.startWave : STR.waveRunning,
@@ -1601,8 +1604,8 @@ export class GameScene extends Phaser.Scene {
         this.tweens.add({ targets: ghost, scaleX: s0 * 1.6, scaleY: s0 * 0.4, alpha: 0, duration: 220, ease: 'Quad.easeOut', onComplete: () => ghost.destroy() });
         const big = !!def.boss || def.radius >= 18;
         this.fx.pop(ev.x, ev.y, def.color, big);
-        this.fx.coin(ev.x, ev.y, 150, 28, () => this.moneyText.active && this.tweens.add({ targets: this.moneyText, scale: { from: 1.12, to: 1 }, duration: 120 }));
-        if (this.textLeft-- > 0) this.floatText(ev.x, ev.y, `+${ev.reward}`, THEME.gold);
+        if (ev.reward > 0) this.fx.coin(ev.x, ev.y, 150, 28, () => this.moneyText.active && this.tweens.add({ targets: this.moneyText, scale: { from: 1.12, to: 1 }, duration: 120 }));
+        if (ev.reward > 0 && this.textLeft-- > 0) this.floatText(ev.x, ev.y, `+${ev.reward}`, THEME.gold);
         this.snd(big ? 'splat' : 'pop', ev.x, { pitch: 1 + Math.min(0.5, this.sim.combo * 0.012) });
         break;
       }
@@ -1687,7 +1690,8 @@ export class GameScene extends Phaser.Scene {
         break;
       }
       case 'waveStart':
-        if (ev.mod) this.banner(STR.modBanner(ev.mod.emoji, STR.waveMods[ev.mod.id].name), '#ffd35a');
+        if (this.sim.route?.wave === ev.wave && this.sim.route.tier > 0) this.banner(STR.route.banner(STR.route.tiers[this.sim.route.tier]), this.sim.route.tier === 2 ? '#ff6b6b' : '#ffd35a');
+        else if (ev.mod) this.banner(STR.modBanner(ev.mod.emoji, STR.waveMods[ev.mod.id].name), '#ffd35a');
         else {
           // 보스마다 등장 문구가 다르다
           const bossId = this.sim.waveDef(ev.wave)?.groups.map((g) => g.enemy).find((id) => this.sim.cfg.enemies[id].boss);
@@ -1727,6 +1731,27 @@ export class GameScene extends Phaser.Scene {
       case 'cardOffer':
         this.showCards();
         break;
+      case 'routeOffer':
+        this.showRoutes();
+        break;
+      case 'routeReward': {
+        const r = ev.reward;
+        if (r.kind === 'parts') {
+          this.progress.parts += r.amount;
+          this.runParts += r.amount;
+          saveProgress(this.progress);
+        }
+        // 카드 보상은 바로 카드 화면이 뜬다
+        if (r.kind !== 'card') {
+          const t = text(this, 520, 420, `🎁 ${STR.route.got(this.rewardName(r))}`, 26, '#ffe98a').setOrigin(0.5).setDepth(45).setStroke('#5a3a10', 7).setScale(0.3).setAlpha(0);
+          this.tweens.chain({ targets: t, tweens: [
+            { scale: 1, alpha: 1, delay: 500, duration: 240, ease: 'Back.easeOut' },
+            { alpha: 0, y: 390, delay: 1500, duration: 260 },
+          ], onComplete: () => t.destroy() });
+          sfx.play('coin');
+        }
+        break;
+      }
       case 'cardPicked':
         this.run.cards++;
         if (this.sim.cfg.cards?.find((c) => c.id === ev.id)?.rarity === 'legend' && !this.progress.legends.includes(ev.id)) {
@@ -1946,7 +1971,7 @@ export class GameScene extends Phaser.Scene {
   /** 일시정지 켜기/끄기. 시작 화면이나 결과 화면이 떠 있을 때는 무시한다 */
   private setPaused(on: boolean): void {
     if (on === !!this.pauseLayer) return;
-    if (on && (this.sim.finished || this.picking || this.sim.offer)) return;
+    if (on && (this.sim.finished || this.picking || this.sim.choosing)) return;
     if (!on) {
       this.pauseLayer?.destroy();
       this.pauseLayer = null;
@@ -1990,7 +2015,7 @@ export class GameScene extends Phaser.Scene {
     if (label === undefined) return;
     const box = new RoundBox(this, 0, 0, 520, 46, THEME.yellow, 16, 4);
     const t = fitText(text(this, 0, -2, label, 19).setOrigin(0.5), 496);
-    const y = this.sim.finished ? 34 : 92;
+    const y = this.sim.finished || this.sim.choosing ? 34 : 92;
     const c = this.add.container(520, -40, [box, t]).setDepth(75);
     this.tweens.chain({
       targets: c,
@@ -2747,6 +2772,95 @@ ${info.tip}`, 15, THEME.text).setWordWrapWidth(320, true).setLineSpacing(3),
       layer.add(reroll.container);
     }
     sfx.play('clear');
+  }
+
+  private rewardName(r: RouteReward): string {
+    const s = STR.route;
+    return r.kind === 'card' ? (r.amount > 1 ? s.cardLegend : s.cardRare) : s[r.kind](r.amount);
+  }
+
+  /** 지원군 마릿수 (러시로 늘어난 몫 포함) */
+  private squadCount(r: WaveRoute): number {
+    const sum = (x: WaveRoute) => this.sim.wavePreview(r.wave, x).reduce((a, e) => a + e.count, 0);
+    return sum(r) - sum({ ...r, squad: null });
+  }
+
+  /** 고른 웨이브에 붙은 조건: 변칙, 지원군 */
+  private routeTerms(r: WaveRoute): string[] {
+    const out: string[] = [];
+    if (r.mod) out.push(`${r.mod.emoji} ${STR.waveMods[r.mod.id].name}: ${STR.waveMods[r.mod.id].desc}`);
+    if (r.squad) out.push(`${this.sim.cfg.enemies[r.squad.enemy].emoji} ${STR.route.squad} ×${this.squadCount(r)}`);
+    return out;
+  }
+
+  /** 다음 웨이브 고르기 화면 (평범 / 도전 / 위험). 고를 때까지 게임이 멈춰 있다 */
+  private showRoutes(): void {
+    const gm = this.sim;
+    const routes = gm.routes;
+    if (!routes) return;
+    this.cancelPlacing();
+    this.select(null);
+    const { width, height } = gm.cfg.map;
+    const layer = this.add.container(0, 0).setDepth(65);
+    const picks: (() => void)[] = [];
+    this.pickByKey = (i) => picks[i]?.();
+    const dim = this.add.rectangle(0, 0, width, height, THEME.overlay, 0.6).setOrigin(0).setInteractive();
+    const title = fitText(text(this, width / 2, 92, STR.route.title(routes[0].wave), 34, THEME.textOnDark).setOrigin(0.5).setStroke('#4a3b34', 8), 1100);
+    layer.add([dim, title]);
+    const colors = [0x5fb56a, 0xf5a623, 0xe5484d];
+    routes.forEach((r, i) => {
+      const color = colors[r.tier];
+      const x = width / 2 + (i - 1) * 330;
+      const y = 392;
+      const pick = () => {
+        if (!gm.apply({ type: 'pickRoute', index: i }).ok) return;
+        this.pickByKey = null;
+        layer.destroy();
+        sfx.play(r.tier === 2 ? 'boss' : 'click');
+      };
+      picks.push(pick);
+      const bg = new RoundBox(this, 0, 0, 308, 500, THEME.white, 20, 6).setStrokeStyle(6, color);
+      bg.setInteractive(new Phaser.Geom.Rectangle(-154, -250, 308, 506), Phaser.Geom.Rectangle.Contains);
+      if (bg.input) bg.input.cursor = 'pointer';
+      const cont = this.add.container(x, y + 40, [
+        bg,
+        new RoundBox(this, 0, -214, 150, 40, color, 18),
+        fitText(text(this, 0, -214, STR.route.tiers[r.tier], 22, THEME.textOnDark).setOrigin(0.5), 134),
+      ]).setAlpha(0);
+      // 나오는 적: 원래 적은 두 줄까지, 지원군은 아래에 따로
+      const base = gm.wavePreview(r.wave, { ...r, squad: null });
+      const cols = Math.min(4, base.length);
+      base.forEach((e, k) => {
+        const row = Math.floor(k / cols), inRow = Math.min(cols, base.length - row * cols);
+        const ex = ((k % cols) - (inRow - 1) / 2) * 70, ey = -146 + row * 72;
+        cont.add([icon(this, ex, ey, e.id, gm.cfg.enemies[e.id].emoji, 52), text(this, ex, ey + 37, `×${e.count}`, 16).setOrigin(0.5).setStroke('#ffffff', 5)]);
+      });
+      if (r.tier === 0) cont.add(text(this, 0, 30, STR.route.calm, 17, THEME.textSoft).setOrigin(0.5).setAlign('center').setWordWrapWidth(260, true));
+      let ty = -14;
+      if (r.mod) {
+        cont.add([new RoundBox(this, 0, ty, 276, 62, 0xffeee8, 12, 0, 'center'),
+          fitText(text(this, 0, ty - 13, `${r.mod.emoji} ${STR.waveMods[r.mod.id].name}`, 18, THEME.danger).setOrigin(0.5), 260),
+          fitText(text(this, 0, ty + 13, STR.waveMods[r.mod.id].desc, 15).setOrigin(0.5), 260)]);
+        ty += 74;
+      }
+      if (r.squad) {
+        cont.add([new RoundBox(this, 0, ty, 276, 62, 0xffeee8, 12, 0, 'center'),
+          icon(this, -108, ty, r.squad.enemy, gm.cfg.enemies[r.squad.enemy].emoji, 50),
+          fitText(text(this, -74, ty - 13, `${STR.route.squad} ${STR.enemies[r.squad.enemy].name} ×${this.squadCount(r)}`, 17, THEME.danger).setOrigin(0, 0.5), 204),
+          fitText(text(this, -74, ty + 13, STR.route.squadNote, 14, THEME.textSoft).setOrigin(0, 0.5), 204)]);
+      }
+      // 보상
+      const rb = new RoundBox(this, 0, 186, 276, 88, r.reward ? 0xfff0c8 : 0xf3ede4, 14, 0, 'center').setStrokeStyle(2, r.reward ? THEME.selected : THEME.cardLine);
+      cont.add(rb);
+      if (r.reward) {
+        cont.add([fitText(text(this, 0, 164, STR.route.reward, 14, THEME.textSoft).setOrigin(0.5), 256),
+          fitText(text(this, 0, 196, this.rewardName(r.reward), 22, THEME.gold).setOrigin(0.5), 256)]);
+      } else cont.add(fitText(text(this, 0, 186, STR.route.none, 17, THEME.textSoft).setOrigin(0.5), 256));
+      layer.add(cont);
+      this.time.delayedCall(i * 90, () => sfx.play('card', { pitch: 1 - i * 0.1 }));
+      this.tweens.add({ targets: cont, y, alpha: 1, delay: i * 90, duration: 260, ease: 'Back.easeOut' });
+      bg.on('pointerup', pick).on('pointerover', () => cont.setScale(1.03)).on('pointerout', () => cont.setScale(1));
+    });
   }
 
   /** 판을 그만둔다. 도달한 웨이브는 기록으로 남긴다 */

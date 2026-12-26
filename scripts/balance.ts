@@ -120,6 +120,8 @@ const NO_SYN = process.argv.includes('--nosyn');
 const SEEK_SYN = process.argv.includes('--syn');
 /** --auto: 계획의 좌표 대신 자리를 자동으로 고른다 (--syn과 비교할 기준) */
 const AUTO = SEEK_SYN || process.argv.includes('--auto');
+/** --route=N: 웨이브 선택에서 늘 고르는 단계 (0 평범, 1 도전, 2 위험) */
+const ROUTE = Number(process.argv.find((x) => x.startsWith('--route='))?.slice(8) ?? 0);
 const SEED = Number(process.argv.find((x) => x.startsWith('--seed='))?.slice(7) ?? 42);
 
 function run(
@@ -161,6 +163,7 @@ function run(
   g.apply({ type: 'startWave' });
   for (let t = 0; t < 20000 && !g.finished; t += 0.1) {
     // 카드는 내민 것 중 첫 장을 고른다 (뽑기가 무작위라 사실상 무작위 선택)
+    if (g.routes) g.apply({ type: 'pickRoute', index: ROUTE });
     if (g.offer) g.apply({ type: 'pickCard', index: 0 });
     tryBuild();
     if (useSkills && g.phase === 'wave' && g.enemies.length) {
